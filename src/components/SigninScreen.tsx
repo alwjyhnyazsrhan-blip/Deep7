@@ -4,6 +4,7 @@ import { signInWithEmailAndPassword, GoogleAuthProvider, signInWithPopup } from 
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { Eye, EyeOff, Loader2, AlertCircle } from 'lucide-react';
 import { registerNewUserSession } from '../services/sessionManager';
+import { extractEmailUsername, resolveRealUsername } from '../utils/playerIdentity';
 
 interface SigninScreenProps {
   onSuccess: (name: string, email: string) => void;
@@ -40,12 +41,19 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
           const result = await signInWithCredential(auth, credential);
           
           if (result.user && result.user.email) {
-            const name = displayName || result.user.displayName || result.user.email.split('@')[0];
+            const name = resolveRealUsername(
+              displayName,
+              result.user.displayName,
+              extractEmailUsername(result.user.email)
+            );
             const token = await result.user.getIdToken();
 
             localStorage.setItem('google_auth_token', token);
             localStorage.setItem('google_auth_email', result.user.email);
-            localStorage.setItem('google_auth_name', name);
+            if (name) {
+              localStorage.setItem('google_auth_name', name);
+              localStorage.setItem('pirate_username', name);
+            }
             localStorage.setItem('google_auth_uid', result.user.uid);
             if (photoURL || result.user.photoURL) {
               localStorage.setItem('google_auth_avatar', photoURL || result.user.photoURL || '');
@@ -142,12 +150,15 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
       // Try logging in
       const result = await signInWithEmailAndPassword(auth, googleEmailFallback.trim(), shadowPassword);
       if (result.user && result.user.email) {
-        const name = result.user.displayName || displayName;
+        const name = resolveRealUsername(result.user.displayName, displayName, extractEmailUsername(result.user.email));
         const token = await result.user.getIdToken();
 
         localStorage.setItem('google_auth_token', token);
         localStorage.setItem('google_auth_email', result.user.email);
-        localStorage.setItem('google_auth_name', name);
+        if (name) {
+          localStorage.setItem('google_auth_name', name);
+          localStorage.setItem('pirate_username', name);
+        }
         localStorage.setItem('google_auth_uid', result.user.uid);
 
         await registerNewUserSession(result.user.uid);
@@ -164,6 +175,8 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
       if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password') {
         try {
           const { createUserWithEmailAndPassword, updateProfile } = await import('firebase/auth');
+          localStorage.setItem('google_auth_name', displayName);
+          localStorage.setItem('pirate_username', displayName);
           const registerResult = await createUserWithEmailAndPassword(auth, googleEmailFallback.trim(), shadowPassword);
           
           if (registerResult.user) {
@@ -175,6 +188,7 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
             localStorage.setItem('google_auth_token', token);
             localStorage.setItem('google_auth_email', googleEmailFallback.trim());
             localStorage.setItem('google_auth_name', displayName);
+            localStorage.setItem('pirate_username', displayName);
             localStorage.setItem('google_auth_uid', registerResult.user.uid);
 
             await registerNewUserSession(registerResult.user.uid);
@@ -236,27 +250,34 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
 
       const result = await signInWithEmailAndPassword(auth, targetEmail, password);
       if (result.user && result.user.email) {
-        // Fetch the registered username from Firestore if available, otherwise fallback to displayName
-        let finalUsername = result.user.displayName || result.user.email.split('@')[0];
+        // Fetch the registered username from Firestore if available, rejecting any disallowed defaults
+        let firestoreUsername = '';
         try {
           const userDocRef = collection(db, 'users');
           const q = query(userDocRef, where('userId', '==', result.user.uid));
           const querySnapshot = await getDocs(q);
           if (!querySnapshot.empty) {
             const userData = querySnapshot.docs[0].data();
-            if (userData && userData.username) {
-              finalUsername = userData.username;
-            }
+            firestoreUsername = userData?.username || '';
           }
         } catch (fErr) {
           console.error('Error fetching registered username:', fErr);
         }
 
+        const finalUsername = resolveRealUsername(
+          firestoreUsername,
+          result.user.displayName,
+          extractEmailUsername(result.user.email)
+        );
+
         const token = await result.user.getIdToken();
 
         localStorage.setItem('google_auth_token', token);
         localStorage.setItem('google_auth_email', result.user.email);
-        localStorage.setItem('google_auth_name', finalUsername);
+        if (finalUsername) {
+          localStorage.setItem('google_auth_name', finalUsername);
+          localStorage.setItem('pirate_username', finalUsername);
+        }
         localStorage.setItem('google_auth_uid', result.user.uid);
 
         // Register fresh active session in Firestore, terminating all other devices
@@ -302,8 +323,8 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
       const user = result.user;
 
       if (user && user.email) {
-        let name = user.displayName || user.email.split('@')[0];
         const cleanEmail = user.email.toLowerCase().trim();
+        let firestoreUsername = '';
 
         // Check if there is already a user profile in Firestore
         try {
@@ -311,19 +332,26 @@ export default function SigninScreen({ onSuccess, onNavigateToRegister, onNaviga
           const emailSnap = await getDocs(emailQ);
           if (!emailSnap.empty) {
             const existingData = emailSnap.docs[0].data();
-            if (existingData.username) {
-              name = existingData.username;
-            }
+            firestoreUsername = existingData?.username || '';
           }
         } catch (dbErr) {
           console.error("Error checking existing user doc in Google Sign-In:", dbErr);
         }
 
+        const name = resolveRealUsername(
+          firestoreUsername,
+          user.displayName,
+          extractEmailUsername(user.email)
+        );
+
         const token = await user.getIdToken();
 
         localStorage.setItem('google_auth_token', token);
         localStorage.setItem('google_auth_email', user.email);
-        localStorage.setItem('google_auth_name', name);
+        if (name) {
+          localStorage.setItem('google_auth_name', name);
+          localStorage.setItem('pirate_username', name);
+        }
         localStorage.setItem('google_auth_uid', user.uid);
         if (user.photoURL) {
           localStorage.setItem('google_auth_avatar', user.photoURL);

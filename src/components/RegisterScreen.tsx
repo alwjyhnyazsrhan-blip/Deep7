@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { auth, db } from '../firebase';
-import { createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
+import { createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, updateProfile } from 'firebase/auth';
 import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
 import { AlertCircle, Loader2, Eye, EyeOff } from 'lucide-react';
 import { registerNewUserSession } from '../services/sessionManager';
+import { extractEmailUsername, isDisallowedDefaultUsername, resolveRealUsername } from '../utils/playerIdentity';
 
 interface RegisterScreenProps {
   onSuccess: (name: string, email: string) => void;
@@ -85,6 +86,13 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
       const cleanEmail = email.trim().toLowerCase();
       const cleanUsername = username.trim();
 
+      if (isDisallowedDefaultUsername(cleanUsername)) {
+        localStorage.removeItem('pirate_login_in_progress');
+        setError('يرجى إدخال اسم حقيقي ومميز لحسابك.');
+        setLoading(false);
+        return;
+      }
+
       // 1. Check if email is already in use in Firestore
       const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail));
       const emailSnap = await getDocs(emailQ);
@@ -103,13 +111,17 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
       });
       if (isUsernameTaken) {
         localStorage.removeItem('pirate_login_in_progress');
-        setError('❌ اسم القبطان هذا مستخدم بالفعل لدى لاعب آخر. يرجى اختيار اسم غير مكرر.');
+        setError('❌ اسم المستخدم هذا مسجل بالفعل لدى لاعب آخر. يرجى اختيار اسم غير مكرر.');
         setLoading(false);
         return;
       }
 
+      localStorage.setItem('google_auth_name', cleanUsername);
+      localStorage.setItem('pirate_username', cleanUsername);
+
       const result = await createUserWithEmailAndPassword(auth, cleanEmail, password);
       if (result.user && result.user.email) {
+        await updateProfile(result.user, { displayName: cleanUsername }).catch(() => {});
         const nowIso = new Date().toISOString();
         // Save complete initial player profile & achievements to Firestore
         try {
@@ -218,6 +230,7 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
         localStorage.setItem('google_auth_token', token);
         localStorage.setItem('google_auth_email', result.user.email);
         localStorage.setItem('google_auth_name', cleanUsername);
+        localStorage.setItem('pirate_username', cleanUsername);
         localStorage.setItem('google_auth_uid', result.user.uid);
 
         // Register unique active session in Firestore to invalidate any old sessions
@@ -228,6 +241,8 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
       }
     } catch (err: any) {
       localStorage.removeItem('pirate_login_in_progress');
+      localStorage.removeItem('google_auth_name');
+      localStorage.removeItem('pirate_username');
       console.error('Email registration error:', err);
       let message = 'حدث خطأ أثناء إنشاء الحساب. يرجى إعادة المحاولة.';
       if (err.code === 'auth/email-already-in-use') {
@@ -261,8 +276,8 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
       const user = result.user;
 
       if (user && user.email) {
-        let name = user.displayName || user.email.split('@')[0];
         const cleanEmail = user.email.toLowerCase().trim();
+        let existingFirestoreUsername = '';
 
         // Check if there is an existing username in Firestore
         try {
@@ -270,18 +285,25 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
           const emailSnap = await getDocs(emailQ);
           if (!emailSnap.empty) {
             const existingData = emailSnap.docs[0].data();
-            if (existingData.username) {
-              name = existingData.username;
-            }
+            existingFirestoreUsername = existingData.username || '';
           }
         } catch (dbErr) {
           console.error("Error checking existing user doc in Google Sign-In:", dbErr);
         }
 
+        const name = resolveRealUsername(
+          existingFirestoreUsername,
+          user.displayName,
+          extractEmailUsername(user.email)
+        );
+
         const token = await user.getIdToken();
         localStorage.setItem('google_auth_token', token);
         localStorage.setItem('google_auth_email', user.email);
-        localStorage.setItem('google_auth_name', name);
+        if (name) {
+          localStorage.setItem('google_auth_name', name);
+          localStorage.setItem('pirate_username', name);
+        }
         localStorage.setItem('google_auth_uid', user.uid);
         if (user.photoURL) {
           localStorage.setItem('google_auth_avatar', user.photoURL);

@@ -12,6 +12,7 @@ import InventoryComponent from './components/InventoryComponent';
 import CrewTavernModal from './components/CrewTavernModal';
 import ParticlesEffect from './components/ParticlesEffect';
 import { InGameNotificationBanner } from './components/InGameNotificationBanner';
+import { BombingTickerAndModal, GlobalBombingEvent, BombingWeaponType } from './components/BombingTickerAndModal';
 import { playNotificationSound } from './utils/notificationSound';
 import { LargeRocketExplosion } from './components/LargeRocketExplosion';
 import { MediumRocketExplosion } from './components/MediumRocketExplosion';
@@ -65,7 +66,8 @@ import {
   getOrCreateDeviceId,
   recoverSessionFromDevice
 } from './services/sessionManager';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, updateProfile } from 'firebase/auth';
+import { extractEmailUsername, isDisallowedDefaultUsername, resolveRealUsername } from './utils/playerIdentity';
 import { 
   doc, 
   getDoc, 
@@ -447,9 +449,9 @@ export default function App() {
   const DEFAULT_FISH_STORAGE_LEVEL = 1;
   const DEFAULT_SHIP_TOWER_LEVEL = 1;
   const DEFAULT_SHIPS: ShipState[] = [
-    { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '41%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-    { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '51%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-    { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '28%', top: '61%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
+    { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+    { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+    { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
   ];
   const DEFAULT_CREW: CrewMember[] = [
     { id: 'c1', name: 'القبطان صخر', role: 'قبطان البحار', power: 30, cost: 150, avatar: '👨‍✈️', hired: false },
@@ -552,7 +554,7 @@ export default function App() {
     try { localStorage.removeItem('pirate_processed_harbor_events'); } catch {}
     setBgTheme('classic');
     setProfileTheme('default');
-    setUsername('سياف_البحار');
+    setUsername('');
     setAvatar('☠️');
     setServer('سيرفر الأسطورة 1');
     setPirateClass('صياد البحار');
@@ -682,12 +684,23 @@ export default function App() {
   }, []);
 
   // --- Profile Settings ---
-  const [username, setUsername] = useState(() => localStorage.getItem('pirate_username') || 'سياف_البحار');
+  const [username, setUsername] = useState(() => {
+    const saved = localStorage.getItem('pirate_username') || '';
+    return isDisallowedDefaultUsername(saved) ? '' : saved;
+  });
   const [avatar, setAvatar] = useState(() => localStorage.getItem('pirate_avatar') || '☠️');
   const [useCustomAvatarFrame, setUseCustomAvatarFrame] = useState(() => localStorage.getItem('pirate_custom_avatar_chosen') === 'true');
   const [showProfileAvatarModal, setShowProfileAvatarModal] = useState(false);
   const [server, setServer] = useState(() => localStorage.getItem('pirate_server') || 'سيرفر الأسطورة 1');
   const [pirateClass, setPirateClass] = useState(() => localStorage.getItem('pirate_class') || 'صياد البحار');
+
+  const getEffectiveUsername = () =>
+    resolveRealUsername(
+      username,
+      auth.currentUser?.displayName,
+      localStorage.getItem('google_auth_name'),
+      extractEmailUsername(auth.currentUser?.email || localStorage.getItem('google_auth_email'))
+    );
 
   const renderInlineAvatar = (av?: string, sizePx = 28) => {
     const val = (av || '').trim();
@@ -808,16 +821,16 @@ export default function App() {
           const sanitized = loaded.slice(0, 3).map((s: any) => {
             const validCrew = sanitizeShipCrew(s.assignedCrew);
             const dockById: Record<string, { l: string; t: string }> = {
-              s1: { l: '27%', t: '41%' },
-              s2: { l: '26%', t: '51%' },
-              s3: { l: '28%', t: '61%' },
+              s1: { l: '27%', t: '38%' },
+              s2: { l: '26%', t: '49%' },
+              s3: { l: '29%', t: '60%' },
             };
             const fishById: Record<string, { l: string; t: string }> = {
-              s1: { l: '55%', t: '38%' },
-              s2: { l: '55%', t: '49%' },
-              s3: { l: '55%', t: '60%' },
+              s1: { l: '57%', t: '38%' },
+              s2: { l: '57%', t: '49%' },
+              s3: { l: '58%', t: '60%' },
             };
-            const targetPos = s.status === 'fishing' ? (fishById[s.id] || { l: '55%', t: '49%' }) : (dockById[s.id] || { l: '26%', t: '51%' });
+            const targetPos = s.status === 'fishing' ? (fishById[s.id] || { l: '57%', t: '38%' }) : (dockById[s.id] || { l: '27%', t: '38%' });
             return syncShipMetadata({
               ...s,
               exists: s.exists !== undefined ? s.exists : true,
@@ -831,9 +844,9 @@ export default function App() {
           if (sanitized.length > 0) {
             while (sanitized.length < 3) {
               const defaults = [
-                { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '41%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-                { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '51%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-                { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '28%', top: '61%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
+                { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+                { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+                { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
               ];
               const missingIdx = sanitized.length;
               sanitized.push(defaults[missingIdx]);
@@ -846,9 +859,9 @@ export default function App() {
       }
     }
     return [
-      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '41%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '51%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '28%', top: '61%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
     ];
   });
 
@@ -957,7 +970,7 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         return Array.isArray(parsed)
-          ? parsed.filter((r: any) => (r.opponentName || r.opponent) && (r.opponentName || r.opponent) !== 'قبطان معادٍ' && !r.id?.startsWith('mock_'))
+          ? parsed.filter((r: any) => (r.opponentName || r.opponent) && !isDisallowedDefaultUsername(r.opponentName || r.opponent) && !r.id?.startsWith('mock_'))
           : [];
       }
     } catch {}
@@ -976,7 +989,7 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         return Array.isArray(parsed)
-          ? parsed.filter((a: any) => a.id && !a.id.startsWith('atk-') && a.attackerName !== 'رماس محمد' && a.attackerName !== 'الكابتن صقر')
+          ? parsed.filter((a: any) => a.id && !a.id.startsWith('atk-') && !isDisallowedDefaultUsername(a.attackerName))
           : [];
       }
     } catch {}
@@ -993,7 +1006,7 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         return Array.isArray(parsed)
-          ? parsed.filter((g: any) => g.id && !g.id.startsWith('gift-') && g.senderName !== 'القبطان سيف' && g.senderName !== 'القبطانة ريم' && g.senderName !== 'تحالف ملوك الأعماق')
+          ? parsed.filter((g: any) => g.id && !g.id.startsWith('gift-') && !isDisallowedDefaultUsername(g.senderName))
           : [];
       }
     } catch {}
@@ -1101,6 +1114,11 @@ export default function App() {
   const [notificationQueue, setNotificationQueue] = useState<GlobalNotification[]>([]);
   const displayedNotifIds = useRef<Set<string>>(new Set());
 
+  // --- Global Bombing Ticker & "آخر التفجيرات" Modal Feed ---
+  const [globalBombingEvents, setGlobalBombingEvents] = useState<GlobalBombingEvent[]>([]);
+  const [latestBombingPulseAt, setLatestBombingPulseAt] = useState<number>(0);
+  const seenGlobalBombingIdsRef = useRef<Set<string>>(new Set());
+
   // Audio notification playback using imported synthesizer
   const triggerNotificationSound = (type: NotificationEventType) => {
     try {
@@ -1157,7 +1175,7 @@ export default function App() {
     const safeTitle = String(params.title || 'إشعار بحري').slice(0, 120);
     const safeMessage = String(params.message || '').slice(0, 500) || safeTitle;
     const safeIcon = String(params.icon || (params.type === 'ATTACK' ? '⚔️' : params.type === 'SUPPORT' ? '🛡️' : '🏆')).slice(0, 64);
-    const safeAuthorName = String(username || 'قبطان_مجهول').slice(0, 100);
+    const safeAuthorName = String(getEffectiveUsername() || '').slice(0, 100);
     const safeTargetName = String(params.targetName || '').slice(0, 100);
     const safeTargetId = String(params.targetId || '').slice(0, 128);
     const safeDetails = String(params.details || '').slice(0, 500);
@@ -1382,7 +1400,7 @@ export default function App() {
     const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
     try {
       await addDoc(collection(db, 'chats'), {
-        sender: String(sender || 'القبطان').slice(0, 100),
+        sender: String(sender || getEffectiveUsername() || '').slice(0, 100),
         senderId: currentUser.uid,
         userId: currentUser.uid,
         avatar: String(avatarIcon || '⚓').slice(0, 30000),
@@ -1423,7 +1441,15 @@ export default function App() {
       return false;
     }
     try {
-      const targetName = payload?.targetName || payload?.defenderName || inspectedPlayer?.username || inspectedPlayer?.name || 'قبطان آخر';
+      const actorName = getEffectiveUsername();
+      const targetName =
+        resolveRealUsername(
+          payload?.targetName,
+          payload?.defenderName,
+          inspectedPlayer?.username,
+          inspectedPlayer?.name,
+          extractEmailUsername(inspectedPlayer?.email)
+        ) || '';
       const targetEmail = (payload?.targetEmail || inspectedPlayer?.email || '').toLowerCase().trim();
       const enrichedPayload = {
         ...payload,
@@ -1432,9 +1458,9 @@ export default function App() {
         attackerLevel: payload?.attackerLevel ?? playerLevel,
       };
 
-      await addDoc(collection(db, 'harborEvents'), {
+      const createdDocRef = await addDoc(collection(db, 'harborEvents'), {
         attackerId: currentUser.uid,
-        attackerName: username || 'قبطان_مجهول',
+        attackerName: actorName,
         attackerAvatar: avatar || '☠️',
         defenderId: resolvedDefenderId,
         type,
@@ -1443,57 +1469,69 @@ export default function App() {
         createdAt: new Date().toISOString()
       });
 
-      // Auto-broadcast in-game event to all players (non-fatal if restricted by rules)
+      const isBombingWeapon =
+        type === 'ATOMIC_BOMB' ||
+        type === 'AD_BOMB' ||
+        type === 'ROCKET_SMALL' ||
+        type === 'ROCKET_MEDIUM' ||
+        type === 'ROCKET_LARGE';
+
+      if (isBombingWeapon) {
+        const weaponLabelMap: Record<BombingWeaponType, string> = {
+          ATOMIC_BOMB: 'قنبلة ذرية',
+          AD_BOMB: 'رسالة تفجير',
+          ROCKET_LARGE: 'صاروخ كبير',
+          ROCKET_MEDIUM: 'صاروخ متوسط',
+          ROCKET_SMALL: 'صاروخ صغير',
+        };
+        const wType = type as BombingWeaponType;
+        const optimisticEvent: GlobalBombingEvent = {
+          id: createdDocRef.id,
+          attackerId: currentUser.uid,
+          attackerName: actorName,
+          attackerAvatar: avatar || '☠️',
+          defenderId: resolvedDefenderId,
+          defenderName: targetName,
+          weaponType: wType,
+          weaponLabel: weaponLabelMap[wType],
+          adTitle: payload?.adTitle,
+          createdAt: new Date().toISOString(),
+        };
+        seenGlobalBombingIdsRef.current.add(createdDocRef.id);
+        setGlobalBombingEvents((prev) => [
+          optimisticEvent,
+          ...prev.filter((item) => item.id !== createdDocRef.id).slice(0, 39),
+        ]);
+        setLatestBombingPulseAt(Date.now());
+        return true;
+      }
+
+      // Auto-broadcast non-bombing events (steal/loot/repair/gift)
       let eventType: NotificationEventType = 'ATTACK';
       let eventTitle = '⚔️ اشتباك بحري!';
-      let eventMsg = `قام القبطان @${username || 'قبطان'} بعملية بحرية ضد ميناء القبطان @${targetName}!`;
+      let eventMsg = `قام القبطان @${actorName} بعملية بحرية ضد ميناء القبطان @${targetName}!`;
       let eventIcon = '⚔️';
 
-      if (type === 'ATOMIC_BOMB') {
-        eventType = 'ATTACK';
-        eventTitle = '☢️ كارثة نووية ذرية!';
-        eventMsg = `شن القبطان @${username || 'قبطان'} ضربة نووية شاملة دمّرت ميناء القبطان @${targetName}!`;
-        eventIcon = '☢️';
-      } else if (type === 'AD_BOMB') {
-        eventType = 'ATTACK';
-        eventTitle = '⚡ قصف إعلاني مدمّر!';
-        eventMsg = `فجّر القبطان @${username || 'قبطان'} قنبلة إعلانية دمّرت دفاعات ميناء القبطان @${targetName}!`;
-        eventIcon = '💥';
-      } else if (type === 'ROCKET_SMALL') {
-        eventType = 'ATTACK';
-        eventTitle = '⚔️ غارة صاروخية بحرية!';
-        eventMsg = `استهدف القبطان @${username || 'قبطان'} سفينة في ميناء القبطان @${targetName} بصاروخ حربي!`;
-        eventIcon = '🚀';
-      } else if (type === 'ROCKET_MEDIUM') {
-        eventType = 'ATTACK';
-        eventTitle = '⚔️ قصف بصاروخ متوسط!';
-        eventMsg = `قصف القبطان @${username || 'قبطان'} أسطول القبطان @${targetName} بصاروخ حربي متطور!`;
-        eventIcon = '🚀';
-      } else if (type === 'ROCKET_LARGE') {
-        eventType = 'ATTACK';
-        eventTitle = '⚔️ قصف بصاروخ ثقيل مدمر!';
-        eventMsg = `شن القبطان @${username || 'قبطان'} قصفاً صاروخياً فتاكاً على ميناء القبطان @${targetName}!`;
-        eventIcon = '🚀';
-      } else if (type === 'STEAL') {
+      if (type === 'STEAL') {
         eventType = 'ATTACK';
         eventTitle = '🏴‍☠️ تسلل ولصوصية بحرية!';
-        eventMsg = `تسلل القبطان @${username || 'قبطان'} وسرق خزائن ميناء القبطان @${targetName}!`;
+        eventMsg = `تسلل القبطان @${actorName} وسرق خزائن ميناء القبطان @${targetName}!`;
         eventIcon = '🏴‍☠️';
       } else if (type === 'LOOT') {
         eventType = 'ATTACK';
         eventTitle = '⚔️ غنائم وقرصنة بحرية!';
-        eventMsg = `غنم القبطان @${username || 'قبطان'} موارد من ميناء القبطان @${targetName}!`;
+        eventMsg = `غنم القبطان @${actorName} موارد من ميناء القبطان @${targetName}!`;
         eventIcon = '💰';
       } else if (type === 'REPAIR') {
         eventType = 'SUPPORT';
         eventTitle = '🛡️ دعم وصيانة أسطول!';
-        eventMsg = `أرسل القبطان الحليف @${username || 'قبطان'} طاقم صيانة لإصلاح سفن القبطان @${targetName}!`;
+        eventMsg = `أرسل القبطان الحليف @${actorName} طاقم صيانة لإصلاح سفن القبطان @${targetName}!`;
         eventIcon = '🛠️';
       } else if (type === 'DONATION' || type === 'GIFT') {
         eventType = 'SUPPORT';
         eventTitle = '🛡️ تعزيزات ومؤن بحرية!';
         const amt = payload?.amount ? ` 🪙 ${payload.amount.toLocaleString()}` : '';
-        eventMsg = `أرسل القبطان @${username || 'قبطان'} دعماً ومؤناً بحرية${amt} للقبطان @${targetName}!`;
+        eventMsg = `أرسل القبطان @${actorName} دعماً ومؤناً بحرية${amt} للقبطان @${targetName}!`;
         eventIcon = '🎁';
       }
 
@@ -2314,7 +2352,7 @@ export default function App() {
       setPostDetonationModal({
         isOpen: true,
         targetDocId: targetDocId || '',
-        targetPlayerName: targetSnapshot?.username || 'القبطان',
+        targetPlayerName: resolveRealUsername(targetSnapshot?.username, extractEmailUsername(targetSnapshot?.email)) || '',
         targetPlayerAvatar: targetSnapshot?.avatar || '⚓',
         adTitle,
         allDestroyed
@@ -2330,9 +2368,10 @@ export default function App() {
 
     try {
       const { targetDocId, targetPlayerName, adTitle } = postDetonationModal;
+      const myName = getEffectiveUsername();
 
       await createHarborEvent(targetDocId, 'DETONATION_MESSAGE', {
-        senderName: username || 'القبطان',
+        senderName: myName,
         senderAvatar: avatar || '📡',
         message: msgText,
         targetName: targetPlayerName,
@@ -2340,7 +2379,7 @@ export default function App() {
       });
 
       await sendSecureChatMessage(
-        username || 'القبطان',
+        myName,
         avatar || '📡',
         `📡 [رسالة تفجير موجهة إلى @${targetPlayerName}]: "${msgText}"`
       );
@@ -2740,9 +2779,9 @@ export default function App() {
 
     // Default starter ships fallback so their ocean is never empty/mock
     return [
-      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '41%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '51%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '28%', top: '61%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
+      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
     ];
   };
 
@@ -3311,7 +3350,11 @@ export default function App() {
   }, [ships]);
 
   useEffect(() => {
-    localStorage.setItem('pirate_username', username);
+    if (username && !isDisallowedDefaultUsername(username)) {
+      localStorage.setItem('pirate_username', username);
+    } else {
+      localStorage.removeItem('pirate_username');
+    }
   }, [username]);
 
   useEffect(() => {
@@ -3395,19 +3438,19 @@ export default function App() {
 
   // --- Dock & Fishing spot positions ---
   const docks: Record<string, { l: string; t: string }> = {
-    s1: { l: '27%', t: '41%' },
-    s2: { l: '26%', t: '51%' },
-    s3: { l: '28%', t: '61%' },
-    s4: { l: '27%', t: '50%' },
-    s5: { l: '29%', t: '66%' },
+    s1: { l: '27%', t: '38%' },
+    s2: { l: '26%', t: '49%' },
+    s3: { l: '29%', t: '60%' },
+    s4: { l: '32%', t: '66%' },
+    s5: { l: '30%', t: '74%' },
   };
 
   const fishSpots: Record<string, { l: string; t: string }> = {
-    s1: { l: '55%', t: '38%' },
-    s2: { l: '55%', t: '49%' },
-    s3: { l: '55%', t: '60%' },
-    s4: { l: '55%', t: '52%' },
-    s5: { l: '55%', t: '68%' },
+    s1: { l: '57%', t: '38%' },
+    s2: { l: '57%', t: '49%' },
+    s3: { l: '58%', t: '60%' },
+    s4: { l: '56%', t: '68%' },
+    s5: { l: '55%', t: '74%' },
   };
 
   const sunSparklesList = [
@@ -3512,9 +3555,10 @@ export default function App() {
   const buildCurrentUserPayload = (userEmailOverride?: string) => {
     const cleanUserEmail = (userEmailOverride || auth.currentUser?.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
     const activeTribeSnapshot = tribeId ? (tribes.find(t => t.id === tribeId) || null) : null;
+    const resolvedUsername = getEffectiveUsername();
 
     return {
-      username,
+      ...(resolvedUsername ? { username: resolvedUsername } : {}),
       email: cleanUserEmail,
       avatar,
       server,
@@ -3575,8 +3619,14 @@ export default function App() {
     lastDbData.current = data;
     justLoadedFromFirestore.current = true;
 
-    if (data.username) setUsername(data.username);
-    else if (isInitial) setUsername('سياف_البحار');
+    const nextResolvedUsername = resolveRealUsername(
+      data.username,
+      auth.currentUser?.displayName,
+      localStorage.getItem('google_auth_name'),
+      data.displayName,
+      extractEmailUsername(data.email || auth.currentUser?.email)
+    );
+    if (nextResolvedUsername) setUsername(nextResolvedUsername);
 
     if (data.avatar) setAvatar(data.avatar);
     else if (isInitial) setAvatar('⚓');
@@ -3977,6 +4027,20 @@ export default function App() {
           return;
         }
 
+        if (isDisallowedDefaultUsername(data.username)) {
+          const recoveredName = resolveRealUsername(
+            user.displayName,
+            localStorage.getItem('google_auth_name'),
+            data.displayName,
+            extractEmailUsername(cleanEmail)
+          );
+          if (recoveredName) {
+            const recoveredAt = new Date().toISOString();
+            data = { ...data, username: recoveredName, updatedAt: recoveredAt };
+            setDoc(userDocRef, { username: recoveredName, updatedAt: recoveredAt }, { merge: true }).catch(() => {});
+          }
+        }
+
         if (cleanEmail && data.email !== cleanEmail) {
           setDoc(userDocRef, { email: cleanEmail, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
         }
@@ -4025,8 +4089,8 @@ export default function App() {
           setUserDocReadyUid(user.uid);
         } else {
           // Truly new user: initialize isolated complete initial document
-          const storedName = localStorage.getItem('google_auth_name') || '';
-          const initialUsername = user.displayName || storedName || (cleanEmail ? cleanEmail.split('@')[0] : '') || 'سياف_البحار';
+          const storedName = localStorage.getItem('google_auth_name') || localStorage.getItem('pirate_username') || '';
+          const initialUsername = resolveRealUsername(user.displayName, storedName, extractEmailUsername(cleanEmail));
           const nowIso = new Date().toISOString();
 
           const initialData = {
@@ -4387,10 +4451,11 @@ export default function App() {
         applyFirestoreUserData(data, { isInitialLoad: false });
 
         if (userDocRef) {
+          const resolvedSyncUsername = resolveRealUsername(data.username, getEffectiveUsername());
           await setDoc(userDocRef, {
             userId: user?.uid || data.userId,
             email: cleanUserEmail || data.email || '',
-            username: data.username || username,
+            ...(resolvedSyncUsername ? { username: resolvedSyncUsername } : {}),
             updatedAt: new Date().toISOString()
           }, { merge: true });
         }
@@ -4429,7 +4494,7 @@ export default function App() {
         const data = docSnap.data();
         msgs.push({
           id: docSnap.id,
-          sender: data.sender || 'مجهول',
+          sender: resolveRealUsername(data.sender) || '',
           avatar: data.avatar || '⚓',
           text: data.text || '',
           time: data.time || '',
@@ -4526,11 +4591,10 @@ export default function App() {
           const data = docSnap.data();
           const docUserId = data.userId || docSnap.id;
           const docEmail = (data.email || '').toLowerCase().trim();
-          const rawUsername = (data.username || '').trim();
-          const isPlaceholder = rawUsername === 'قبطان_البحار' || rawUsername === 'قبطان_الأعماق' || rawUsername === 'قبطان_مجهول';
-          const docUsername = !isPlaceholder && rawUsername !== ''
-            ? rawUsername
-            : (docEmail ? docEmail.split('@')[0] : (data.displayName || 'لاعب'));
+          const docUsername = resolveRealUsername(data.username, data.displayName, extractEmailUsername(docEmail));
+          if (!docUsername && !docEmail && scoreAccountDocProgress(data) === 0) {
+            return;
+          }
 
           if (data.tribeSnapshot && typeof data.tribeSnapshot === 'object' && data.tribeSnapshot.id) {
             const existingT = fallbackTribesMap.get(data.tribeSnapshot.id);
@@ -4735,6 +4799,101 @@ export default function App() {
         handleFirestoreError(err, OperationType.GET, 'globalNotifications');
       }
     });
+
+    return () => unsubscribe();
+  }, [isLoggedIn, currentUser]);
+
+  // --- Live Global Bombing Feed Listener (from /harborEvents) ---
+  const realPlayersRef = useRef<any[]>(realPlayers);
+  realPlayersRef.current = realPlayers;
+
+  useEffect(() => {
+    if (!isLoggedIn || !currentUser) {
+      setGlobalBombingEvents([]);
+      return;
+    }
+
+    const mountTime = Date.now() - 4000;
+    const weaponLabelMap: Record<BombingWeaponType, string> = {
+      ATOMIC_BOMB: 'قنبلة ذرية',
+      AD_BOMB: 'رسالة تفجير',
+      ROCKET_LARGE: 'صاروخ كبير',
+      ROCKET_MEDIUM: 'صاروخ متوسط',
+      ROCKET_SMALL: 'صاروخ صغير',
+    };
+
+    const qBombings = query(
+      collection(db, 'harborEvents'),
+      orderBy('createdAt', 'desc'),
+      limit(45)
+    );
+
+    let initialLoaded = false;
+    const unsubscribe = onSnapshot(
+      qBombings,
+      (snapshot) => {
+        const list: GlobalBombingEvent[] = [];
+        let hasNewFreshBomb = false;
+
+        snapshot.forEach((docSnap) => {
+          const ev = docSnap.data();
+          const type = ev?.type as BombingWeaponType | undefined;
+          if (
+            type !== 'ATOMIC_BOMB' &&
+            type !== 'AD_BOMB' &&
+            type !== 'ROCKET_LARGE' &&
+            type !== 'ROCKET_MEDIUM' &&
+            type !== 'ROCKET_SMALL'
+          ) {
+            return;
+          }
+
+          const defenderMatch =
+            resolveRealUsername(ev.payload?.targetName) ||
+            realPlayersRef.current.find(
+              (p) => p.id === ev.defenderId || p.userId === ev.defenderId
+            )?.username ||
+            '';
+
+          const item: GlobalBombingEvent = {
+            id: docSnap.id,
+            attackerId: ev.attackerId || '',
+            attackerName:
+              resolveRealUsername(
+                ev.attackerName,
+                realPlayersRef.current.find(
+                  (p) => p.id === ev.attackerId || p.userId === ev.attackerId
+                )?.username
+              ) || '',
+            attackerAvatar: ev.attackerAvatar || '☠️',
+            defenderId: ev.defenderId || '',
+            defenderName: defenderMatch,
+            weaponType: type,
+            weaponLabel: weaponLabelMap[type],
+            adTitle: ev.payload?.adTitle,
+            createdAt: ev.createdAt || new Date().toISOString(),
+          };
+          list.push(item);
+
+          if (!seenGlobalBombingIdsRef.current.has(docSnap.id)) {
+            seenGlobalBombingIdsRef.current.add(docSnap.id);
+            const evMs = new Date(item.createdAt).getTime();
+            if (initialLoaded || evMs >= mountTime) {
+              hasNewFreshBomb = true;
+            }
+          }
+        });
+
+        initialLoaded = true;
+        setGlobalBombingEvents(list);
+        if (hasNewFreshBomb) {
+          setLatestBombingPulseAt(Date.now());
+        }
+      },
+      (err) => {
+        console.warn('Global bombings listener warning:', err?.message || err);
+      }
+    );
 
     return () => unsubscribe();
   }, [isLoggedIn, currentUser]);
@@ -5034,7 +5193,7 @@ export default function App() {
             const targetShipId = ev.payload?.targetShipId;
             const targetShipIdx = typeof ev.payload?.targetShipIndex === 'number' ? ev.payload.targetShipIndex : 0;
             const attackerId = ev.attackerId || '';
-            const attackerName = ev.attackerName || 'قبطان معادٍ';
+            const attackerName = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === attackerId || p.userId === attackerId)?.username) || '';
             const attackerAvatar = ev.attackerAvatar || '☠️';
             const isAreaAttack = ev.type === 'ATOMIC_BOMB' || ev.type === 'AD_BOMB';
 
@@ -5150,22 +5309,10 @@ export default function App() {
               time: nowTime,
             });
 
-            queueNotification({
-              id: 'hb_' + evId,
-              type: 'ATTACK',
-              title: `🚨 ${wMeta.title}!`,
-              message: `تعرض ميناؤك لهجوم مباشر من القبطان @${attackerName}!`,
-              icon: wMeta.icon,
-              authorId: attackerId,
-              senderId: attackerId,
-              authorName: attackerName,
-              senderName: attackerName,
-              createdAt: new Date().toISOString()
-            });
             showToast(`🚨 هجوم معادٍ! هاجم القبطان @${attackerName} ميناءك بـ ${wMeta.title}!`, 'error');
           } else if (ev.type === 'DISABLE_DEFENSE') {
             const attackerId = ev.attackerId || '';
-            const attackerName = ev.attackerName || 'قبطان معادٍ';
+            const attackerName = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === attackerId || p.userId === attackerId)?.username) || '';
             const attackerAvatar = ev.attackerAvatar || '🛡️';
             const weaponLabel = ev.payload?.weaponLabel || 'سلاح تعطيل الدفاعات';
 
@@ -5213,7 +5360,7 @@ export default function App() {
           } else if (ev.type === 'STEAL') {
             const stolenAmount = ev.payload?.amount || 0;
             const attackerId = ev.attackerId || '';
-            const attackerName = ev.attackerName || 'لص';
+            const attackerName = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === attackerId || p.userId === attackerId)?.username) || '';
             const attackerAvatar = ev.attackerAvatar || '🥷';
             workingGold = Math.max(0, workingGold - stolenAmount);
             goldChanged = true;
@@ -5264,7 +5411,7 @@ export default function App() {
             const healAmount = ev.payload?.healAmount || 500;
             const healPercent = typeof ev.payload?.healPercent === 'number' ? ev.payload.healPercent : null;
             const targetShipId = ev.payload?.targetShipId;
-            const helperName = ev.attackerName || 'صديق';
+            const helperName = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === ev.attackerId || p.userId === ev.attackerId)?.username) || '';
             workingShips = workingShips.map((s: any) => {
               const normalized = normalizeShipEnergyToCargo(s);
               if (targetShipId && normalized.id !== targetShipId) return normalized;
@@ -5291,7 +5438,7 @@ export default function App() {
             showToast(`🤝 صيانة صديقة! قام القبطان @${helperName} بإصلاح وترميم سفنك! ✨`, 'success');
           } else if (ev.type === 'DONATION' || ev.type === 'GIFT') {
             const giftAmount = ev.payload?.amount || 500;
-            const senderName = ev.attackerName || ev.payload?.senderName || 'صديق';
+            const senderName = resolveRealUsername(ev.attackerName, ev.payload?.senderName, realPlayersRef.current.find(p => p.id === ev.attackerId || p.userId === ev.attackerId)?.username) || '';
             workingGold = workingGold + giftAmount;
             goldChanged = true;
 
@@ -5306,7 +5453,7 @@ export default function App() {
             showToast(`🎁 هدية ذهب! أرسل لك القبطان @${senderName} مبلغ 🪙 ${giftAmount.toLocaleString()} ذهبة! 🎉`, 'success');
           } else if (ev.type === 'DETONATION_MESSAGE') {
             const attackerId = ev.attackerId || '';
-            const sender = ev.attackerName || 'قبطان معادٍ';
+            const sender = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === attackerId || p.userId === attackerId)?.username) || '';
             const customMsg = ev.payload?.message || '';
             setIncomingAttackAlert(prev => prev ? {
               ...prev,
@@ -5339,7 +5486,7 @@ export default function App() {
             const lootType = ev.payload?.lootType || 'gold';
             const lootAmt = ev.payload?.amount || 1000;
             const attackerId = ev.attackerId || '';
-            const attackerName = ev.attackerName || 'قبطان معادٍ';
+            const attackerName = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === attackerId || p.userId === attackerId)?.username) || '';
             if (lootType === 'gold') {
               workingGold = Math.max(0, workingGold - lootAmt);
               goldChanged = true;
@@ -5385,7 +5532,7 @@ export default function App() {
             const approvedTribeName = ev.payload?.tribeName || 'القبيلة';
             const approvedTribeEmblem = ev.payload?.tribeEmblem || '🛡️';
             const approvedTribeSnap = ev.payload?.tribeSnapshot || null;
-            const leaderName = ev.attackerName || ev.payload?.leaderName || 'شيخ القبيلة';
+            const leaderName = resolveRealUsername(ev.attackerName, ev.payload?.leaderName, realPlayersRef.current.find(p => p.id === ev.attackerId || p.userId === ev.attackerId)?.username) || '';
             if (approvedTribeId) {
               setTribeId(approvedTribeId);
               setTribeName(approvedTribeName);
@@ -5419,7 +5566,7 @@ export default function App() {
             showToast(`🎉 وافق شيخ القبيلة @${leaderName} على انضمامك إلى قبيلة [${approvedTribeName}]!`, 'success');
           } else if (ev.type === 'TRIBE_JOIN_REJECTED') {
             const rejectedTribeName = ev.payload?.tribeName || 'القبيلة';
-            const leaderName = ev.attackerName || ev.payload?.leaderName || 'شيخ القبيلة';
+            const leaderName = resolveRealUsername(ev.attackerName, ev.payload?.leaderName, realPlayersRef.current.find(p => p.id === ev.attackerId || p.userId === ev.attackerId)?.username) || '';
             queueNotification({
               id: 'tjr_' + evId,
               type: 'ATTACK',
@@ -5431,7 +5578,7 @@ export default function App() {
             showToast(`❌ رفض شيخ القبيلة @${leaderName} طلب انضمامك إلى قبيلة [${rejectedTribeName}].`, 'error');
           } else if (ev.type === 'TRIBE_INVITE_ACCEPTED') {
             const joinedMemberId = ev.payload?.memberId || ev.attackerId || '';
-            const joinedMemberName = ev.payload?.memberName || ev.attackerName || 'قبطان';
+            const joinedMemberName = resolveRealUsername(ev.payload?.memberName, ev.attackerName, realPlayersRef.current.find(p => p.id === joinedMemberId || p.userId === joinedMemberId)?.username) || '';
             const invTribeId = ev.payload?.tribeId || '';
             const invTribeName = ev.payload?.tribeName || 'القبيلة';
             const invTribeEmblem = ev.payload?.tribeEmblem || '🛡️';
@@ -5478,7 +5625,7 @@ export default function App() {
             });
             showToast(`🎉 قبل القبطان @${joinedMemberName} الدعوة وانضم إلى قبيلة [${invTribeName}]!`, 'success');
           } else if (ev.type === 'TRIBE_INVITE_DECLINED') {
-            const declinedByName = ev.payload?.recipientName || ev.attackerName || 'قبطان';
+            const declinedByName = resolveRealUsername(ev.payload?.recipientName, ev.attackerName) || '';
             const invTribeName = ev.payload?.tribeName || 'القبيلة';
             queueNotification({
               id: 'tid_' + evId,
@@ -5722,7 +5869,7 @@ export default function App() {
           leaderId: ev.defenderId || payload.leaderId || '',
           leaderName: payload.leaderName || '',
           applicantId: ev.attackerId || payload.applicantId || '',
-          applicantName: ev.attackerName || payload.applicantName || 'قبطان',
+          applicantName: resolveRealUsername(ev.attackerName, payload.applicantName) || '',
           applicantAvatar: ev.attackerAvatar || payload.applicantAvatar || '⚓',
           applicantLevel: typeof payload.applicantLevel === 'number' ? payload.applicantLevel : 1,
           applicantPower: typeof payload.applicantPower === 'number' ? payload.applicantPower : 0,
@@ -5789,7 +5936,7 @@ export default function App() {
           leaderId: payload.leaderId || '',
           leaderName: payload.leaderName || '',
           inviterId: ev.attackerId || payload.inviterId || '',
-          inviterName: ev.attackerName || payload.inviterName || 'قبطان',
+          inviterName: resolveRealUsername(ev.attackerName, payload.inviterName) || '',
           inviterAvatar: ev.attackerAvatar || payload.inviterAvatar || '⚓',
           recipientId: ev.defenderId || currentUser.uid,
           recipientName: payload.recipientName || '',
@@ -5852,7 +5999,8 @@ export default function App() {
 
     const authUser = auth.currentUser;
     if (!isLoadedFromFirebase.current || (authUser && activeAuthUidRef.current !== authUser.uid)) {
-      setUsername(user);
+      const resolvedLoginName = resolveRealUsername(user, authUser?.displayName, localStorage.getItem('google_auth_name'), extractEmailUsername(authUser?.email));
+      if (resolvedLoginName) setUsername(resolvedLoginName);
       setAvatar(av);
       setServer(serv);
       setPirateClass(pCl);
@@ -5864,6 +6012,59 @@ export default function App() {
       if (!isLoadedFromFirebase.current || activeAuthUidRef.current !== authUser.uid) {
         await loadAndSubscribeUserDocRef.current?.(authUser, { forceTakeoverSession: true });
       }
+    }
+  };
+
+  const handleUpdateUsername = async (nextName: string): Promise<{ ok: boolean; error?: string }> => {
+    const cleanName = String(nextName || '').trim();
+    if (cleanName.length < 2 || cleanName.length > 30) {
+      return { ok: false, error: 'يجب أن يكون الاسم بين حرفين و30 حرفاً.' };
+    }
+    if (isDisallowedDefaultUsername(cleanName)) {
+      return { ok: false, error: 'يرجى اختيار اسم حقيقي خاص بك وعدم استخدام الأسماء الافتراضية.' };
+    }
+    const currentAuthUser = auth.currentUser;
+    if (!currentAuthUser) {
+      return { ok: false, error: 'يجب تسجيل الدخول أولاً لتعديل الاسم.' };
+    }
+    try {
+      const dupSnap = await getDocs(query(collection(db, 'users'), where('username', '==', cleanName)));
+      const myAllowedIds = new Set([currentAuthUser.uid, ...myAliasUids]);
+      const takenByOther = dupSnap.docs.some((d) => {
+        const dData = d.data();
+        const dUid = dData.userId || d.id;
+        return !myAllowedIds.has(d.id) && !myAllowedIds.has(dUid);
+      });
+      if (takenByOther) {
+        return { ok: false, error: 'هذا الاسم مستخدم بالفعل من قبطان آخر.' };
+      }
+
+      setUsername(cleanName);
+      try {
+        localStorage.setItem('pirate_username', cleanName);
+        localStorage.setItem('google_auth_name', cleanName);
+      } catch {}
+
+      await updateProfile(currentAuthUser, { displayName: cleanName }).catch(() => {});
+      const nowIso = new Date().toISOString();
+      await setDoc(doc(db, 'users', currentAuthUser.uid), {
+        username: cleanName,
+        displayName: cleanName,
+        updatedAt: nowIso,
+      }, { merge: true });
+
+      if (tribeId) {
+        const activeT = tribes.find((t) => t.id === tribeId);
+        if (activeT && (activeT.leaderId === currentAuthUser.uid || myAllowedIds.has(activeT.leaderId))) {
+          updateDoc(doc(db, 'tribes', tribeId), { leaderName: cleanName, lastUpdated: nowIso }).catch(() => {});
+          setTribes((prev) => prev.map((t) => (t.id === tribeId ? { ...t, leaderName: cleanName } : t)));
+        }
+      }
+
+      showToast(`✅ تم تحديث اسم حسابك إلى @${cleanName} بنجاح!`, 'success');
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'تعذر حفظ الاسم الجديد حالياً.' };
     }
   };
 
@@ -7739,7 +7940,7 @@ export default function App() {
       description: newTribeDesc.trim() || 'تحالف أبطال البحار والأعماق',
       emblem: newTribeEmblem || '🏴‍☠️',
       leaderId: currentUser.uid,
-      leaderName: username,
+      leaderName: getEffectiveUsername(),
       level: 1,
       power: exp || 100,
       donations: 0,
@@ -7855,7 +8056,7 @@ export default function App() {
 
           await addDoc(collection(db, 'harborEvents'), {
             attackerId: currentUser.uid,
-            attackerName: username || 'قبطان_مجهول',
+            attackerName: getEffectiveUsername(),
             attackerAvatar: avatar || '⚓',
             defenderId: resolvedLeaderId,
             type: 'TRIBE_JOIN_REQUEST',
@@ -7867,7 +8068,7 @@ export default function App() {
               leaderName: targetTribe.leaderName || leaderPlayer?.username || '',
               ...(leaderEmail ? { targetEmail: leaderEmail } : {}),
               applicantId: currentUser.uid,
-              applicantName: username || 'قبطان_مجهول',
+              applicantName: getEffectiveUsername(),
               applicantAvatar: avatar || '⚓',
               applicantLevel: playerLevel,
               applicantPower: exp || 0,
@@ -7925,7 +8126,7 @@ export default function App() {
         name: req.tribeName || tribeName || 'قبيلتي',
         emblem: req.tribeEmblem || '🛡️',
         leaderId: currentUser.uid,
-        leaderName: username || 'شيخ القبيلة',
+        leaderName: getEffectiveUsername(),
         level: 1,
         power: 10,
         donations: 0,
@@ -7991,7 +8192,7 @@ export default function App() {
       );
       await addDoc(collection(db, 'harborEvents'), {
         attackerId: currentUser.uid,
-        attackerName: username || 'شيخ القبيلة',
+        attackerName: getEffectiveUsername(),
         attackerAvatar: avatar || '👑',
         defenderId: resolveCanonicalUid(req.applicantId) || req.applicantId,
         type: 'TRIBE_JOIN_APPROVED',
@@ -8000,7 +8201,7 @@ export default function App() {
           tribeName: updatedTribe.name,
           tribeEmblem: updatedTribe.emblem || '🛡️',
           tribeSnapshot: updatedTribe,
-          leaderName: username || 'شيخ القبيلة',
+          leaderName: getEffectiveUsername(),
           ...(applicantPlayer?.email ? { targetEmail: String(applicantPlayer.email).toLowerCase().trim() } : {}),
         },
         status: 'PENDING',
@@ -8042,14 +8243,14 @@ export default function App() {
       );
       await addDoc(collection(db, 'harborEvents'), {
         attackerId: currentUser.uid,
-        attackerName: username || 'شيخ القبيلة',
+        attackerName: getEffectiveUsername(),
         attackerAvatar: avatar || '👑',
         defenderId: resolveCanonicalUid(req.applicantId) || req.applicantId,
         type: 'TRIBE_JOIN_REJECTED',
         payload: {
           tribeId: req.tribeId,
           tribeName: req.tribeName,
-          leaderName: username || 'شيخ القبيلة',
+          leaderName: getEffectiveUsername(),
           ...(applicantPlayer?.email ? { targetEmail: String(applicantPlayer.email).toLowerCase().trim() } : {}),
         },
         status: 'PENDING',
@@ -8086,9 +8287,11 @@ export default function App() {
     const tribeLevel = Math.max(1, Number(activeTribe.level) || 1);
 
     try {
+      const myName = getEffectiveUsername();
+      const targetDisplay = resolveRealUsername(player.username, player.displayName, extractEmailUsername(player.email));
       await addDoc(collection(db, 'harborEvents'), {
         attackerId: currentUser.uid,
-        attackerName: username || 'قبطان_مجهول',
+        attackerName: myName,
         attackerAvatar: avatar || '⚓',
         defenderId: targetUid,
         type: 'TRIBE_INVITE',
@@ -8098,19 +8301,19 @@ export default function App() {
           tribeEmblem: activeTribe.emblem || '🛡️',
           tribeLevel,
           leaderId: activeTribe.leaderId || currentUser.uid,
-          leaderName: activeTribe.leaderName || username || 'شيخ القبيلة',
+          leaderName: resolveRealUsername(activeTribe.leaderName) || myName,
           inviterId: currentUser.uid,
-          inviterName: username || 'قبطان_مجهول',
+          inviterName: myName,
           inviterAvatar: avatar || '⚓',
           ...(targetEmail ? { targetEmail } : {}),
           recipientId: targetUid,
-          recipientName: player.username || 'قبطان',
+          recipientName: targetDisplay,
         },
         status: 'PENDING',
         createdAt: nowIso,
       });
 
-      showToast(`📩 تم إرسال دعوة انضمام رسمية إلى القبطان @${player.username || 'اللاعب'}!`, 'success');
+      showToast(`📩 تم إرسال دعوة انضمام رسمية إلى ${targetDisplay ? `القبطان @${targetDisplay}` : 'اللاعب'}!`, 'success');
     } catch (err) {
       console.error('Error sending tribe invite:', err);
       showToast('⚠️ تعذر إرسال الدعوة حالياً، حاول مرة أخرى.', 'error');
@@ -8152,7 +8355,7 @@ export default function App() {
 
         await addDoc(collection(db, 'harborEvents'), {
           attackerId: currentUser.uid,
-          attackerName: username || 'قبطان_مجهول',
+          attackerName: getEffectiveUsername(),
           attackerAvatar: avatar || '⚓',
           defenderId: resolvedLeaderId,
           type: 'TRIBE_JOIN_REQUEST',
@@ -8164,7 +8367,7 @@ export default function App() {
             leaderName: inv.leaderName || leaderPlayer?.username || '',
             ...(leaderEmail ? { targetEmail: leaderEmail } : {}),
             applicantId: currentUser.uid,
-            applicantName: username || 'قبطان_مجهول',
+            applicantName: getEffectiveUsername(),
             applicantAvatar: avatar || '⚓',
             applicantLevel: playerLevel,
             applicantPower: exp || 0,
@@ -8232,7 +8435,7 @@ export default function App() {
         const leaderPlayer = realPlayers.find((p) => p.id === notifyTargetId || p.userId === notifyTargetId);
         await addDoc(collection(db, 'harborEvents'), {
           attackerId: currentUser.uid,
-          attackerName: username || 'قبطان_مجهول',
+          attackerName: getEffectiveUsername(),
           attackerAvatar: avatar || '⚓',
           defenderId: notifyTargetId,
           type: 'TRIBE_INVITE_ACCEPTED',
@@ -8241,7 +8444,7 @@ export default function App() {
             tribeName: updatedTribe.name,
             tribeEmblem: updatedTribe.emblem || '🛡️',
             memberId: currentUser.uid,
-            memberName: username || 'قبطان_مجهول',
+            memberName: getEffectiveUsername(),
             ...(leaderPlayer?.email ? { targetEmail: String(leaderPlayer.email).toLowerCase().trim() } : {}),
           },
           status: 'PENDING',
@@ -8283,14 +8486,14 @@ export default function App() {
         const inviterPlayer = realPlayers.find((p) => p.id === inviterUid || p.userId === inviterUid);
         await addDoc(collection(db, 'harborEvents'), {
           attackerId: currentUser.uid,
-          attackerName: username || 'قبطان_مجهول',
+          attackerName: getEffectiveUsername(),
           attackerAvatar: avatar || '⚓',
           defenderId: inviterUid,
           type: 'TRIBE_INVITE_DECLINED',
           payload: {
             tribeId: inv.tribeId,
             tribeName: inv.tribeName,
-            recipientName: username || 'قبطان_مجهول',
+            recipientName: getEffectiveUsername(),
             ...(inviterPlayer?.email ? { targetEmail: String(inviterPlayer.email).toLowerCase().trim() } : {}),
           },
           status: 'PENDING',
@@ -8379,7 +8582,7 @@ export default function App() {
 
       await addDoc(collection(db, 'friendRequests'), {
         senderId: currentUser.uid,
-        senderName: username || 'قبطان_مجهول',
+        senderName: getEffectiveUsername(),
         senderAvatar: avatar || '⚓',
         receiverId: targetId,
         status: 'PENDING',
@@ -8523,9 +8726,10 @@ export default function App() {
 
     // 1. Optimistic instant UI update: display message right away for sender
     const tempId = 'temp_' + Date.now();
+    const myDisplayName = getEffectiveUsername();
     const optimisticMsg: ChatMessage = {
       id: tempId,
-      sender: username || 'القبطان',
+      sender: myDisplayName,
       senderId: currentUid,
       avatar: avatar || '⚓',
       text: msgText,
@@ -8540,7 +8744,7 @@ export default function App() {
     // 2. Persist to Firestore for all players
     try {
       await addDoc(collection(db, 'chats'), {
-        sender: username || 'القبطان',
+        sender: myDisplayName,
         senderId: currentUid,
         avatar: avatar || '⚓',
         text: msgText,
@@ -8903,7 +9107,7 @@ export default function App() {
         .ship { 
             position: absolute; 
             width: var(--ship-render-width); 
-            z-index: 2; 
+            z-index: 12; 
             cursor: pointer; 
             transition: left 2s ease-in-out, top 2s ease-in-out, transform 0.5s ease-in-out; 
             filter: drop-shadow(0 8px 6px rgba(0,0,0,0.5));
@@ -10163,7 +10367,7 @@ export default function App() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   cursor: 'pointer',
-                  zIndex: 25,
+                  zIndex: 10,
                   willChange: 'transform'
                 }} 
                 onClick={() => {
@@ -10241,15 +10445,15 @@ export default function App() {
                 className="building-hotspot" 
                 style={{ 
                   position: 'absolute',
-                  left: '73%', 
-                  top: '26%', 
+                  left: '75%', 
+                  top: '27%', 
                   width: '216px',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
                   justifyContent: 'center',
                   cursor: 'pointer',
-                  zIndex: 20,
+                  zIndex: 10,
                   willChange: 'transform'
                 }} 
                 onClick={() => {
@@ -10287,8 +10491,7 @@ export default function App() {
                   WebkitBackfaceVisibility: 'hidden',
                   display: 'flex',
                   alignItems: 'flex-end',
-                  justifyContent: 'center',
-                  transform: 'none'
+                  justifyContent: 'center'
                 }} className="hover:scale-110 active:scale-95">
                   <img 
                     src={getHarborImageUrl(shipTowerLevel)} 
@@ -10388,19 +10591,19 @@ export default function App() {
                                 toggleAutoFishing(ship.id);
                               }}
                               title={ship.autoFishingPaused ? "الصيد التلقائي متوقف حالياً - اضغط للتشغيل" : "الصيد التلقائي يعمل - اضغط للإيقاف مؤقتاً"}
-                              className={`cursor-pointer absolute left-1/2 flex items-center gap-2 px-3 py-1 rounded-full text-xs font-black border shadow-lg whitespace-nowrap z-30 transition-all hover:scale-105 active:scale-95 ${
+                              className={`cursor-pointer absolute left-1/2 flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black border shadow-lg whitespace-nowrap z-30 transition-all hover:scale-105 active:scale-95 ${
                                 ship.autoFishingPaused 
                                   ? 'bg-slate-900/95 text-slate-300 border-slate-500 shadow-slate-950/60' 
                                   : 'bg-amber-950/95 text-amber-200 border-amber-400/90 shadow-amber-500/40 animate-pulse'
                               }`}
                               style={{
-                                bottom: getShipFishingTimerState(ship, timerNow).isFishing ? 'calc(100% - 35px)' : 'calc(100% - 73px)',
+                                bottom: getShipFishingTimerState(ship, timerNow).isFishing ? 'calc(100% - 48px)' : 'calc(100% - 82px)',
                                 transform: `translateX(-50%) scaleX(${ship.scaleX < 0 ? -1 : 1})`,
                               }}
                             >
-                              <span style={{ fontSize: '14px' }}>🔱</span>
+                              <span style={{ fontSize: '13px' }}>🔱</span>
                               <span>{ship.autoFishingPaused ? 'صيد تلقائي [متوقف]' : 'صيد تلقائي [شغال]'}</span>
-                              <span className={`text-[11px] px-2 py-0.5 rounded font-black ${ship.autoFishingPaused ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'}`}>
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded font-black ${ship.autoFishingPaused ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'}`}>
                                 {ship.autoFishingPaused ? '▶️ تشغيل' : '⏸️ إيقاف'}
                               </span>
                             </div>
@@ -10414,20 +10617,20 @@ export default function App() {
                                 setExpectedFishModalShipId(ship.id);
                               }}
                               title={`نوع الصيد المتوقع بواسطة المرشد: ${ship.expectedFish || (ship.fishTypes && ship.fishTypes[ship.fishTypes.length - 1]) || 'السردين'} - اضغط لاختيار وتغيير نوع السمك`}
-                              className="cursor-pointer absolute left-1/2 flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black border shadow-lg whitespace-nowrap z-30 transition-all hover:scale-105 active:scale-95 bg-sky-950/95 text-sky-200 border-sky-400/90 shadow-sky-500/40"
+                              className="cursor-pointer absolute left-1/2 flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black border shadow-lg whitespace-nowrap z-30 transition-all hover:scale-105 active:scale-95 bg-sky-950/95 text-sky-200 border-sky-400/90 shadow-sky-500/40"
                               style={{
                                 bottom: (() => {
                                   const hasGH = ship.assignedCrew.includes('golden_hunter') || ship.assignedCrew.includes('gold_fisher');
                                   const fishingActive = getShipFishingTimerState(ship, timerNow).isFishing;
                                   if (hasGH) {
-                                    return fishingActive ? 'calc(100% - 1px)' : 'calc(100% - 39px)';
+                                    return fishingActive ? 'calc(100% - 20px)' : 'calc(100% - 54px)';
                                   }
-                                  return fishingActive ? 'calc(100% - 35px)' : 'calc(100% - 73px)';
+                                  return fishingActive ? 'calc(100% - 48px)' : 'calc(100% - 82px)';
                                 })(),
                                 transform: `translateX(-50%) scaleX(${ship.scaleX < 0 ? -1 : 1})`,
                               }}
                             >
-                              <span style={{ fontSize: '13px' }}>🧭</span>
+                              <span style={{ fontSize: '12px' }}>🧭</span>
                               <span className="text-amber-300">متوقع:</span>
                               <span className="text-white font-extrabold">{ship.expectedFish || (ship.fishTypes && ship.fishTypes[ship.fishTypes.length - 1]) || 'السردين'}</span>
                               {(() => {
@@ -10437,7 +10640,7 @@ export default function App() {
                                   <img
                                     src={expectedImg}
                                     alt={expectedName}
-                                    className="w-12 h-8 object-contain"
+                                    className="w-9 h-6 object-contain"
                                     style={{
                                       filter: 'drop-shadow(0 2px 6px rgba(0,0,0,0.95)) drop-shadow(0 0 4px rgba(186,230,253,0.4)) contrast(1.08) saturate(1.1)'
                                     }}
@@ -10565,7 +10768,7 @@ export default function App() {
                             ? 0
                             : (curH >= maxH ? 100 : Math.max(1, Math.min(99, Math.round((curH / maxH) * 100))));
 
-                          const bottomOffset = 'calc(100% - 112px)';
+                          const bottomOffset = 'calc(100% - 116px)';
 
                           let fishingPct = 0;
                           if (!isShipDestroyed && ship.status === 'fishing') {
@@ -13685,15 +13888,15 @@ export default function App() {
             <div
               style={{
                 position: 'absolute',
-                left: '73%',
-                top: '26%',
+                left: '75%',
+                top: '22%',
                 width: '170px',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
-                zIndex: 20,
+                zIndex: 10,
                 willChange: 'transform'
               }}
               onClick={() => {
@@ -13775,10 +13978,10 @@ export default function App() {
               getInspectedPlayerShips(inspectedPlayer).filter((s: any) => s.exists !== false).map((ship: any, index: number) => {
                 // Get real-time position coordinates matching docks object near بيت السمك when docked
                 const dockKey = `s${ship.id || index + 1}`;
-                const fallbackPos = docks[ship.id] || docks[dockKey] || docks[`s${index + 1}`] || { l: '26%', t: '51%' };
-                const fishPos = fishSpots[ship.id] || fishSpots[dockKey] || fishSpots[`s${index + 1}`] || { l: '55%', t: '49%' };
-                const shipLeft = ship.status === 'fishing' ? (ship.left || fishPos.l) : fallbackPos.l;
-                const shipTop = ship.status === 'fishing' ? (ship.top || fishPos.t) : fallbackPos.t;
+                const fallbackPos = docks[ship.id] || docks[dockKey] || docks[`s${index + 1}`] || { l: '27%', t: '43%' };
+                const fishPos = fishSpots[ship.id] || fishSpots[dockKey] || fishSpots[`s${index + 1}`] || { l: '42%', t: '43%' };
+                const shipLeft = ship.status === 'fishing' ? fishPos.l : fallbackPos.l;
+                const shipTop = ship.status === 'fishing' ? fishPos.t : fallbackPos.t;
                 const shipScaleX = typeof ship.scaleX === 'number' ? ship.scaleX : 1;
                 const shipLevel = typeof ship.level === 'number' ? ship.level : (SHOP_SHIPS.find(s => s.name === ship.name)?.level ?? 0);
                 const shipSpec = SHOP_SHIPS.find(s => s.level === shipLevel) || SHOP_SHIPS[0];
@@ -13812,7 +14015,7 @@ export default function App() {
                       left: shipLeft,
                       top: shipTop,
                       transform: `scaleX(${shipScaleX}) ${isShipDestroyed ? 'rotate(12deg) translateY(24px)' : ''}`,
-                      zIndex: 5,
+                      zIndex: 12,
                       cursor: 'pointer',
                       filter: isShipDestroyed 
                         ? 'grayscale(0.85) brightness(0.22) contrast(1.4) sepia(0.5) hue-rotate(-15deg) drop-shadow(0 0 10px rgba(239,68,68,0.85))' 
@@ -13874,7 +14077,7 @@ export default function App() {
                             maxHeart={maxHeart}
                             isDestroyed={isShipDestroyed}
                             scaleX={shipScaleX}
-                            bottomOffset="calc(100% - 112px)"
+                            bottomOffset="calc(100% - 116px)"
                           />
                         );
                       })()}
@@ -13910,7 +14113,7 @@ export default function App() {
                       {/* Floating Name Overlay */}
                       <span style={{
                         position: 'absolute',
-                        bottom: 'calc(100% - 73px)',
+                        bottom: 'calc(100% - 80px)',
                         left: '50%',
                         transform: `translateX(-50%) scaleX(${shipScaleX < 0 ? -1 : 1})`, // Keep text readable even when ship is flipped left
                         background: 'rgba(15, 10, 5, 0.95)',
@@ -17263,14 +17466,31 @@ export default function App() {
         }
       />
 
+      {/* Global Bombing Ticker Bar & Last Bombings Modal ("آخر التفجيرات" / "شريط التفجير") */}
+      <BombingTickerAndModal
+        events={globalBombingEvents}
+        latestPulseAt={latestBombingPulseAt}
+        visible={
+          activeTab === 'harbor' &&
+          !inspectedPlayerShipVisit &&
+          !showWarLogModal &&
+          !portDestroyed &&
+          !isAtomicBombActive &&
+          !showAtomicExplosion
+        }
+        onOpenLeaderboard={() => setActiveTab('leaderboard')}
+        onOpenChat={() => setActiveTab('chat')}
+      />
+
       <ProfileAvatarModal
         isOpen={showProfileAvatarModal}
         currentAvatar={avatar}
         useCustomAvatarFrame={useCustomAvatarFrame}
-        username={username}
+        username={getEffectiveUsername() || username}
         pirateClass={pirateClass}
         level={Math.max(1, Math.floor(Math.sqrt(exp || 0) / 10) + 1)}
         googlePhotoUrl={auth.currentUser?.photoURL || localStorage.getItem('google_auth_avatar')}
+        onUpdateUsername={handleUpdateUsername}
         onSelectAvatar={(nextAvatar, isCustom) => {
           setAvatar(nextAvatar);
           setUseCustomAvatarFrame(isCustom);

@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { auth, db } from '../firebase';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { registerNewUserSession } from '../services/sessionManager';
+import { extractEmailUsername, resolveRealUsername } from '../utils/playerIdentity';
 
 interface GoogleAccountSelectorProps {
   onSelectAccount: (name: string, email: string) => void;
@@ -29,8 +30,8 @@ export default function GoogleAccountSelector({ onSelectAccount }: GoogleAccount
       const user = result.user;
 
       if (user && user.email) {
-        let name = user.displayName || user.email.split('@')[0];
         const cleanEmail = user.email.toLowerCase().trim();
+        let firestoreUsername = '';
 
         try {
           const { collection, query, where, getDocs } = await import('firebase/firestore');
@@ -38,20 +39,27 @@ export default function GoogleAccountSelector({ onSelectAccount }: GoogleAccount
           const emailSnap = await getDocs(emailQ);
           if (!emailSnap.empty) {
             const existingData = emailSnap.docs[0].data();
-            if (existingData.username) {
-              name = existingData.username;
-            }
+            firestoreUsername = existingData?.username || '';
           }
         } catch (dbErr) {
           console.error("Error checking existing user doc in GoogleAccountSelector:", dbErr);
         }
+
+        const name = resolveRealUsername(
+          firestoreUsername,
+          user.displayName,
+          extractEmailUsername(user.email)
+        );
 
         const token = await user.getIdToken();
 
         // Save session parameters for seamless game reload and backward compatibility
         localStorage.setItem('google_auth_token', token);
         localStorage.setItem('google_auth_email', user.email);
-        localStorage.setItem('google_auth_name', name);
+        if (name) {
+          localStorage.setItem('google_auth_name', name);
+          localStorage.setItem('pirate_username', name);
+        }
         localStorage.setItem('google_auth_uid', user.uid);
         if (user.photoURL) {
           localStorage.setItem('google_auth_avatar', user.photoURL);

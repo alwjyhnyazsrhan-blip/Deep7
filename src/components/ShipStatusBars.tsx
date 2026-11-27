@@ -92,7 +92,7 @@ export const ShipStatusBars: React.FC<ShipStatusBarsProps> = ({
   maxHeart,
   isDestroyed,
   scaleX,
-  bottomOffset = 'calc(100% - 112px)',
+  bottomOffset = 'calc(100% - 116px)',
   onCollect,
   onRepair,
 }) => {
@@ -136,7 +136,7 @@ export const ShipStatusBars: React.FC<ShipStatusBarsProps> = ({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        gap: '5px',
+        gap: '4px',
         zIndex: 32,
         userSelect: 'none',
       }}
@@ -163,7 +163,7 @@ export const ShipStatusBars: React.FC<ShipStatusBarsProps> = ({
           style={{
             position: 'relative',
             width: '100%',
-            height: '33px',
+            height: '30px',
             borderRadius: '9999px',
             border: '2px solid #f4f1c9',
             background: '#0d2912',
@@ -244,7 +244,7 @@ export const ShipStatusBars: React.FC<ShipStatusBarsProps> = ({
         style={{
           position: 'relative',
           width: '100%',
-          height: '33px',
+          height: '30px',
           borderRadius: '9999px',
           border: '2px solid #f4f1c9',
           background: '#2c090c',

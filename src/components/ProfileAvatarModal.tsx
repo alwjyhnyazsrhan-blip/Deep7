@@ -9,11 +9,12 @@ interface ProfileAvatarModalProps {
   level: number;
   googlePhotoUrl?: string | null;
   onSelectAvatar: (nextAvatar: string, isCustom: boolean) => void;
+  onUpdateUsername?: (nextName: string) => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
 }
 
 const READY_PORTRAITS: Array<{ id: string; src: string; label: string }> = [
-  { id: 'portrait_1', src: '/assets/chat_avatar_1.png', label: 'فارس الأعماق' },
+  { id: 'portrait_1', src: '/assets/chat_avatar_1.png', label: 'قبطان البحر' },
   { id: 'portrait_2', src: '/assets/chat_avatar_2.png', label: 'القبطان الشاب' },
   { id: 'portrait_3', src: '/assets/chat_avatar_3.png', label: 'ربان الأسطول' },
   { id: 'portrait_4', src: '/assets/chat_avatar_4.png', label: 'صياد العواصف' },
@@ -39,13 +40,36 @@ export const ProfileAvatarModal: React.FC<ProfileAvatarModalProps> = ({
   level,
   googlePhotoUrl,
   onSelectAvatar,
+  onUpdateUsername,
   onClose,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState(username || '');
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [isSavingName, setIsSavingName] = useState(false);
 
   if (!isOpen) return null;
+
+  const handleSaveName = async () => {
+    if (!onUpdateUsername) return;
+    const trimmed = nameDraft.trim();
+    if (!trimmed) {
+      setNameError('يرجى كتابة الاسم أولاً.');
+      return;
+    }
+    setIsSavingName(true);
+    setNameError(null);
+    const res = await onUpdateUsername(trimmed);
+    setIsSavingName(false);
+    if (!res.ok) {
+      setNameError(res.error || 'تعذر حفظ الاسم.');
+    } else {
+      setIsEditingName(false);
+    }
+  };
 
   const isImg = isImageAvatarValue(currentAvatar);
   const showDefaultSilhouette = !useCustomAvatarFrame || !currentAvatar || currentAvatar === 'default' || currentAvatar === 'silhouette';
@@ -279,10 +303,100 @@ export const ProfileAvatarModal: React.FC<ProfileAvatarModalProps> = ({
           </div>
 
           <div style={{ minWidth: 0, flex: 1 }}>
-            <div style={{ fontSize: '18px', fontWeight: '900', color: '#fef08a', wordBreak: 'break-word' }}>
-              @{username || 'قبطان'}
-            </div>
-            <div style={{ fontSize: '13px', color: '#93c5fd', fontWeight: '700', marginTop: '2px' }}>
+            {!isEditingName ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <div style={{ fontSize: '18px', fontWeight: '900', color: '#fef08a', wordBreak: 'break-word' }}>
+                  @{username || '—'}
+                </div>
+                {onUpdateUsername && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNameDraft(username || '');
+                      setNameError(null);
+                      setIsEditingName(true);
+                    }}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: '8px',
+                      border: '1px solid rgba(251, 191, 36, 0.5)',
+                      background: 'rgba(217, 119, 6, 0.2)',
+                      color: '#fde68a',
+                      fontSize: '11px',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    تعديل الاسم
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    placeholder="اكتب اسمك الحقيقي..."
+                    maxLength={40}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1.5px solid #fbbf24',
+                      background: '#091322',
+                      color: '#fef08a',
+                      fontSize: '14px',
+                      fontWeight: '800',
+                      outline: 'none',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={isSavingName}
+                    onClick={handleSaveName}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: '#16a34a',
+                      color: '#fff',
+                      fontSize: '12px',
+                      fontWeight: '900',
+                      cursor: isSavingName ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isSavingName ? '...' : 'حفظ'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingName}
+                    onClick={() => {
+                      setIsEditingName(false);
+                      setNameError(null);
+                    }}
+                    style={{
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid rgba(148,163,184,0.35)',
+                      background: 'rgba(15,23,42,0.8)',
+                      color: '#cbd5e1',
+                      fontSize: '12px',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    إلغاء
+                  </button>
+                </div>
+                {nameError && (
+                  <div style={{ fontSize: '11px', color: '#fca5a5', fontWeight: '700' }}>{nameError}</div>
+                )}
+              </div>
+            )}
+            <div style={{ fontSize: '13px', color: '#93c5fd', fontWeight: '700', marginTop: '4px' }}>
               {pirateClass || 'صياد البحار'} • مستوى {level}
             </div>
           </div>

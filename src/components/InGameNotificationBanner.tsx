@@ -173,7 +173,7 @@ export const InGameNotificationBanner: React.FC<InGameNotificationBannerProps> =
                   <button
                     type="button"
                     onClick={() => {
-                      const attacker = notification.authorName || notification.senderName || 'قبطان معادٍ';
+                      const attacker = notification.authorName || notification.senderName || '';
                       const attackerUid = notification.authorId && notification.authorId !== 'anonymous'
                         ? notification.authorId
                         : (notification.senderId && notification.senderId !== 'anonymous' ? notification.senderId : undefined);

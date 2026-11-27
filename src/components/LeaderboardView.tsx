@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Anchor, Copy, Check, X, Crown } from 'lucide-react';
+import { extractEmailUsername, resolveRealUsername } from '../utils/playerIdentity';
 
 export function formatCombatPower(val: number): string {
   if (!val || isNaN(val)) return '0';
@@ -101,23 +102,16 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   };
 
   const rankedPlayers = useMemo(() => {
-    const processed = realPlayers.map((p, idx) => {
-      const rawName = (p.username || '').trim();
-      const isPlaceholder = rawName === 'قبطان_الأعماق' || rawName === 'قبطان_البحار' || rawName === 'قبطان_مجهول';
-      let cleanUsername = !isPlaceholder && rawName !== '' ? rawName : '';
-      if (!cleanUsername) {
-        if (p.email) {
-          cleanUsername = p.email.split('@')[0];
-        } else if (p.userId) {
-          cleanUsername = `لاعب_${p.userId.slice(0, 4)}`;
-        } else {
-          cleanUsername = `قبطان_${idx + 1}`;
-        }
-      }
+    const processed = realPlayers
+      .map((p, idx) => {
+        const cleanUsername = resolveRealUsername(
+          p.username,
+          p.displayName,
+          extractEmailUsername(p.email)
+        );
+        if (!cleanUsername) return null;
 
-      const rawClan = (p.tribeName || '').trim();
-      const isFakeClan = rawClan === 'أساطير الأعماق';
-      const cleanClan = !isFakeClan && rawClan !== '' ? rawClan : '-';
+        const cleanClan = (p.tribeName || '').trim() || '-';
 
       const isSelf = currentUser?.uid && (p.userId === currentUser.uid || p.id === currentUser.uid);
       const goldVal = isSelf && currentGold > (p.gold || 0) ? currentGold : (typeof p.gold === 'number' ? p.gold : 0);
@@ -148,7 +142,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         boom: boomVal,
         isCurrentUser: Boolean(isSelf),
       };
-    });
+    }).filter((item): item is NonNullable<typeof item> => item !== null);
 
     processed.sort((a, b) => {
       if (activeCategory === 'gold') {

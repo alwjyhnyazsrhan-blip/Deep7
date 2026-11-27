@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db } from '../firebase';
 import { collection, addDoc, doc, updateDoc, increment, getDocs, query, where } from 'firebase/firestore';
 import { TribeJoinRequest, TribeInvitation } from '../types';
+import { extractEmailUsername, resolveRealUsername } from '../utils/playerIdentity';
 
 export interface TribeLevelSpec {
   level: number;
@@ -1081,7 +1082,7 @@ export default function TribeView({
       description: 'سجل قبيلة واحدة • عشرة أعماق — من بوابة الأعماق إلى العرش',
       emblem: '👑',
       leaderId: 'official',
-      leaderName: 'قبطان الأعماق',
+      leaderName: 'ملوك الأعماق',
       level: 10,
       power: 550,
       donations: 550,
@@ -1142,7 +1143,7 @@ export default function TribeView({
       statement: '',
       emblem: '⚔️',
       leaderId: currentUser?.uid || 'captain',
-      leaderName: username || 'القبطان',
+      leaderName: resolveRealUsername(username, currentUser?.displayName, extractEmailUsername(currentUser?.email)),
       level: 1,
       power: 10,
       donations: 0,
@@ -1213,7 +1214,7 @@ export default function TribeView({
       return [
         {
           id: currentUser.uid,
-          name: username || 'القبطان',
+          name: resolveRealUsername(username, currentUser.displayName, extractEmailUsername(currentUser.email)),
           avatar: '👑',
           photoURL: currentUser.photoURL || '',
           donations: myAmount,
@@ -1234,7 +1235,7 @@ export default function TribeView({
       );
       return {
         id: pId,
-        name: p.username || 'قبطان_مجهول',
+        name: resolveRealUsername(p.username, p.displayName, extractEmailUsername(p.email)),
         avatar: p.avatar || '⚓',
         photoURL: p.photoURL || (isMe ? currentUser?.photoURL || '' : ''),
         donations: memberDonations,
@@ -1351,7 +1352,8 @@ export default function TribeView({
     if (onSendTribeInvite) {
       await onSendTribeInvite(player, currentTribe);
     } else if (showToast) {
-      showToast(`📩 تم إرسال دعوة انضمام إلى القبطان @${player.username || 'اللاعب'}!`, 'success');
+      const pDisplay = resolveRealUsername(player.username, player.displayName, extractEmailUsername(player.email));
+      showToast(`📩 تم إرسال دعوة انضمام إلى ${pDisplay ? `القبطان @${pDisplay}` : 'اللاعب'}!`, 'success');
     }
   };
 
@@ -1485,7 +1487,7 @@ export default function TribeView({
       statement: '',
       emblem: newTribeEmblemInput || '⚔️',
       leaderId: currentUser?.uid || 'captain_' + Date.now(),
-      leaderName: username || 'القبطان',
+      leaderName: resolveRealUsername(username, currentUser?.displayName, extractEmailUsername(currentUser?.email)),
       level: 1,
       power: 10,
       donations: 0,
@@ -2764,10 +2766,15 @@ export default function TribeView({
                       ) : (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '240px', overflowY: 'auto', overflowX: 'hidden', overscrollBehaviorX: 'none', touchAction: 'pan-y' }}>
                           {realPlayers
-                            .filter((p) => (p.userId || p.id) !== currentUser?.uid && p.tribeId !== currentTribe.id)
+                            .filter((p) => {
+                              const pId = p.userId || p.id;
+                              const pDisplay = resolveRealUsername(p.username, p.displayName, extractEmailUsername(p.email));
+                              return pId !== currentUser?.uid && p.tribeId !== currentTribe.id && Boolean(pDisplay);
+                            })
                             .slice(0, 12)
                             .map((p) => {
                               const pId = p.userId || p.id;
+                              const pDisplay = resolveRealUsername(p.username, p.displayName, extractEmailUsername(p.email));
                               const isInvited = invitedPlayerIds.includes(pId);
                               return (
                                 <div
@@ -2784,11 +2791,11 @@ export default function TribeView({
                                 >
                                   <span style={{ fontSize: '20px', fontWeight: '800', color: '#ffffff', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
                                     {p.avatar && (p.avatar.startsWith('data:image') || p.avatar.startsWith('/') || p.avatar.startsWith('http')) ? (
-                                      <img src={p.avatar} alt={p.username || 'قبطان'} referrerPolicy="no-referrer" style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }} />
+                                      <img src={p.avatar} alt={pDisplay} referrerPolicy="no-referrer" style={{ width: '28px', height: '28px', borderRadius: '50%', objectFit: 'cover' }} />
                                     ) : (
                                       <span>{p.avatar || '⚓'}</span>
                                     )}
-                                    <span>@{p.username || 'قبطان'}</span>
+                                    <span>@{pDisplay}</span>
                                   </span>
                                   <button
                                     type="button"
@@ -3472,6 +3479,8 @@ export default function TribeView({
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '340px', overflowY: 'auto', overflowX: 'hidden', overscrollBehaviorX: 'none', touchAction: 'pan-y' }}>
                         {availablePlayers.slice(0, 20).map((p) => {
                           const pId = p.userId || p.id;
+                          const pDisplay = resolveRealUsername(p.username, p.displayName, extractEmailUsername(p.email));
+                          if (!pDisplay) return null;
                           const isInvited = invitedPlayerIds.includes(pId);
                           const pAv = String(p.avatar || '').trim();
                           const isImg = pAv.startsWith('data:image') || pAv.startsWith('/') || pAv.startsWith('http');
@@ -3506,13 +3515,13 @@ export default function TribeView({
                                   }}
                                 >
                                   {isImg ? (
-                                    <img src={pAv} alt={p.username || 'قبطان'} referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                    <img src={pAv} alt={pDisplay} referrerPolicy="no-referrer" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                                   ) : (
                                     <span style={{ fontSize: '26px' }}>{pAv || '⚓'}</span>
                                   )}
                                 </div>
                                 <span style={{ fontSize: '22px', fontWeight: '900', color: '#ffffff' }}>
-                                  @{p.username || 'قبطان'}
+                                  @{pDisplay}
                                 </span>
                               </div>
 
@@ -3551,7 +3560,7 @@ export default function TribeView({
                 if (!msg) return;
                 const entry = {
                   id: String(Date.now()),
-                  sender: username || 'القبطان',
+                  sender: resolveRealUsername(username, currentUser?.displayName, extractEmailUsername(currentUser?.email)),
                   text: msg,
                   time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
                 };
@@ -4294,7 +4303,9 @@ export default function TribeView({
                           <span style={{ fontSize: '30px', fontWeight: '900', color: '#f2d382' }}>{t.name}</span>
                         </div>
                         <div style={{ fontSize: '22px', color: '#e2e8f0', fontWeight: '700' }}>
-                          القائد: @{t.leaderName || 'القبطان'} • الأعضاء: {(t.membersCount || t.members?.length || 1)}/{getTribeMaxMembers(t.level || 1)} • القوة: {toArabicDigits(t.power || 0)}
+                          {resolveRealUsername(t.leaderName) || (t.leaderId === 'official' ? t.leaderName : '')
+                            ? `القائد: @${resolveRealUsername(t.leaderName) || t.leaderName} • `
+                            : ''}الأعضاء: {(t.membersCount || t.members?.length || 1)}/{getTribeMaxMembers(t.level || 1)} • القوة: {toArabicDigits(t.power || 0)}
                         </div>
                       </div>
 

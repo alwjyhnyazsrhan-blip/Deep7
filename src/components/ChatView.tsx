@@ -58,82 +58,6 @@ interface ChatViewProps {
   onOpenTribes?: () => void;
 }
 
-// Authentic conversation from the user's reference screenshot (IMG-20261104-WA0055)
-const REFERENCE_MESSAGES: ChatMessage[] = [
-  {
-    id: 'ref-msg-1',
-    sender: 'فارس الأعماق',
-    avatar: '/assets/chat_avatar_1.png',
-    avatarIndex: 0,
-    level: 3,
-    vip: false,
-    text: 'سوا قروب و احنا ننضم',
-    time: '12:06',
-    isMe: false,
-    channel: 'general',
-  },
-  {
-    id: 'ref-msg-2',
-    sender: 'Oceanking',
-    avatar: '/assets/chat_avatar_1.png',
-    avatarIndex: 0,
-    level: 3,
-    vip: true,
-    text: 'الفعاليات كلها لي أنا لا تحاولوا',
-    time: '12:06',
-    isMe: false,
-    channel: 'general',
-  },
-  {
-    id: 'ref-msg-3',
-    sender: 'Captain 55',
-    avatar: '/assets/chat_avatar_2.png',
-    avatarIndex: 1,
-    level: 3,
-    vip: false,
-    text: 'ازاي اهاجم علي السفن',
-    time: '12:55',
-    isMe: false,
-    channel: 'general',
-  },
-  {
-    id: 'ref-msg-4',
-    sender: 'نوح',
-    avatar: '/assets/chat_avatar_3.png',
-    avatarIndex: 2,
-    level: 3,
-    vip: false,
-    text: 'راسلوني على تلجرام @zom3014 بجهز قروب وضيفكم',
-    time: '12:57',
-    isMe: false,
-    channel: 'general',
-  },
-  {
-    id: 'ref-msg-5',
-    sender: 'نوح',
-    avatar: '/assets/chat_avatar_3.png',
-    avatarIndex: 2,
-    level: 3,
-    vip: false,
-    text: 'تتهنا فيها اجوايز ماتستاعل',
-    time: '12:58',
-    isMe: false,
-    channel: 'general',
-  },
-  {
-    id: 'ref-msg-6',
-    sender: 'نوح',
-    avatar: '/assets/chat_avatar_3.png',
-    avatarIndex: 2,
-    level: 3,
-    vip: false,
-    text: 'اي واحد يتواصل معي يرسل صورت حسابه',
-    time: '12:58',
-    isMe: false,
-    channel: 'general',
-  },
-];
-
 export const ChatView: React.FC<ChatViewProps> = ({
   chatMessages,
   sendChatMessage,
@@ -284,10 +208,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     return { level: lvl, isVip };
   };
 
-  // Base messages: merge reference messages with real Firestore messages seamlessly
-  const baseMessages = chatMessages && chatMessages.length > 0
-    ? [...REFERENCE_MESSAGES, ...chatMessages]
-    : REFERENCE_MESSAGES;
+  // Real Firestore messages only (no fake/reference messages)
+  const baseMessages = Array.isArray(chatMessages) ? chatMessages : [];
 
   // Filter messages based on active tab
   const filteredMessages = baseMessages.filter(msg => {
@@ -336,9 +258,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (rawAv.startsWith('data:image') || rawAv.startsWith('/assets/') || rawAv.startsWith('http://') || rawAv.startsWith('https://')) {
       return rawAv;
     }
-    if (msg.sender === 'Oceanking' || msg.sender === 'فارس الأعماق') return '/assets/chat_avatar_1.png';
-    if (msg.sender === 'Captain 55') return '/assets/chat_avatar_2.png';
-    if (msg.sender === 'نوح') return '/assets/chat_avatar_3.png';
     if (typeof msg.avatarIndex === 'number' && msg.avatarIndex >= 0) {
       return `/assets/chat_avatar_${(msg.avatarIndex % 7) + 1}.png`;
     }
@@ -620,11 +539,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 }}
               >
                 <option value="">جميع المحادثات الخاصة</option>
-                {realPlayers.slice(0, 15).map(p => (
-                  <option key={p.userId || p.id} value={p.username || p.displayName}>
-                    همس مع: {p.username || p.displayName}
-                  </option>
-                ))}
+                {realPlayers.slice(0, 15).map(p => {
+                  const playerName = p.username || p.displayName || (p.email ? String(p.email).split('@')[0] : '');
+                  if (!playerName) return null;
+                  return (
+                    <option key={p.userId || p.id} value={playerName}>
+                      همس مع: {playerName}
+                    </option>
+                  );
+                })}
               </select>
             )}
           </div>
