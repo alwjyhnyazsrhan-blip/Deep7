@@ -449,9 +449,9 @@ export default function App() {
   const DEFAULT_FISH_STORAGE_LEVEL = 1;
   const DEFAULT_SHIP_TOWER_LEVEL = 1;
   const DEFAULT_SHIPS: ShipState[] = [
-    { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-    { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-    { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
+    { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '35%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+    { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '50%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+    { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '65%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
   ];
   const DEFAULT_CREW: CrewMember[] = [
     { id: 'c1', name: 'القبطان صخر', role: 'قبطان البحار', power: 30, cost: 150, avatar: '👨‍✈️', hired: false },
@@ -821,16 +821,16 @@ export default function App() {
           const sanitized = loaded.slice(0, 3).map((s: any) => {
             const validCrew = sanitizeShipCrew(s.assignedCrew);
             const dockById: Record<string, { l: string; t: string }> = {
-              s1: { l: '27%', t: '38%' },
-              s2: { l: '26%', t: '49%' },
-              s3: { l: '29%', t: '60%' },
+              s1: { l: '27%', t: '35%' },
+              s2: { l: '26%', t: '50%' },
+              s3: { l: '29%', t: '65%' },
             };
             const fishById: Record<string, { l: string; t: string }> = {
-              s1: { l: '57%', t: '38%' },
-              s2: { l: '57%', t: '49%' },
-              s3: { l: '58%', t: '60%' },
+              s1: { l: '57%', t: '35%' },
+              s2: { l: '57%', t: '50%' },
+              s3: { l: '58%', t: '65%' },
             };
-            const targetPos = s.status === 'fishing' ? (fishById[s.id] || { l: '57%', t: '38%' }) : (dockById[s.id] || { l: '27%', t: '38%' });
+            const targetPos = s.status === 'fishing' ? (fishById[s.id] || { l: '57%', t: '35%' }) : (dockById[s.id] || { l: '27%', t: '35%' });
             return syncShipMetadata({
               ...s,
               exists: s.exists !== undefined ? s.exists : true,
@@ -844,9 +844,9 @@ export default function App() {
           if (sanitized.length > 0) {
             while (sanitized.length < 3) {
               const defaults = [
-                { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-                { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-                { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
+                { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '35%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+                { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '50%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+                { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '65%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
               ];
               const missingIdx = sanitized.length;
               sanitized.push(defaults[missingIdx]);
@@ -859,9 +859,9 @@ export default function App() {
       }
     }
     return [
-      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '35%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '50%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '65%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
     ];
   });
 
@@ -2779,9 +2779,9 @@ export default function App() {
 
     // Default starter ships fallback so their ocean is never empty/mock
     return [
-      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '38%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '49%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
-      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '60%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
+      { id: 's1', name: 'قارب خشبي متهالك', status: 'docked', left: '27%', top: '35%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's2', name: 'قارب خشبي متهالك', status: 'docked', left: '26%', top: '50%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' },
+      { id: 's3', name: 'قارب خشبي متهالك', status: 'docked', left: '29%', top: '65%', scaleX: 1, moving: false, exists: true, crewPower: 0, hasNetUpgrade: false, hasEngineUpgrade: false, level: 0, hook: 25, cargo: 2000, heart: 2000, maxHeart: 2000, energySyncedToCargo: true, durationStr: '00:30', power: 5, armor: 5, fishTypes: ['سردين', 'أنشوجة'], imgEmoji: '🛶' }
     ];
   };
 
@@ -3438,19 +3438,19 @@ export default function App() {
 
   // --- Dock & Fishing spot positions ---
   const docks: Record<string, { l: string; t: string }> = {
-    s1: { l: '27%', t: '38%' },
-    s2: { l: '26%', t: '49%' },
-    s3: { l: '29%', t: '60%' },
-    s4: { l: '32%', t: '66%' },
-    s5: { l: '30%', t: '74%' },
+    s1: { l: '27%', t: '35%' },
+    s2: { l: '26%', t: '50%' },
+    s3: { l: '29%', t: '65%' },
+    s4: { l: '32%', t: '72%' },
+    s5: { l: '30%', t: '79%' },
   };
 
   const fishSpots: Record<string, { l: string; t: string }> = {
-    s1: { l: '57%', t: '38%' },
-    s2: { l: '57%', t: '49%' },
-    s3: { l: '58%', t: '60%' },
-    s4: { l: '56%', t: '68%' },
-    s5: { l: '55%', t: '74%' },
+    s1: { l: '57%', t: '35%' },
+    s2: { l: '57%', t: '50%' },
+    s3: { l: '58%', t: '65%' },
+    s4: { l: '56%', t: '72%' },
+    s5: { l: '55%', t: '79%' },
   };
 
   const sunSparklesList = [
@@ -3484,8 +3484,8 @@ export default function App() {
   // --- Automatic ship coordinate & state migration ---
   useEffect(() => {
     setShips(prev => prev.map(s => {
-      const correctDock = docks[s.id] || { l: '26%', t: '51%' };
-      const correctFish = fishSpots[s.id] || { l: '55%', t: '48%' };
+      const correctDock = docks[s.id] || { l: '26%', t: '50%' };
+      const correctFish = fishSpots[s.id] || { l: '57%', t: '50%' };
       const nextPos = s.status === 'fishing' ? correctFish : correctDock;
       return {
         ...s,
@@ -3657,8 +3657,8 @@ export default function App() {
 
     if (Array.isArray(data.ships) && data.ships.length > 0) {
       const synced = data.ships.map((s: any) => {
-        const correctDock = docks[s.id] || { l: '26%', t: '51%' };
-        const correctFish = fishSpots[s.id] || { l: '55%', t: '48%' };
+        const correctDock = docks[s.id] || { l: '26%', t: '50%' };
+        const correctFish = fishSpots[s.id] || { l: '57%', t: '50%' };
         const nextPos = s.status === 'fishing' ? correctFish : correctDock;
         return syncShipMetadata({ ...s, moving: false, left: nextPos.l, top: nextPos.t });
       });
@@ -6452,8 +6452,8 @@ export default function App() {
             moving: true,
             lastMoveTime: now,
             status: 'fishing',
-            left: fishSpots[s.id]?.l || '55%',
-            top: fishSpots[s.id]?.t || '41%',
+            left: fishSpots[s.id]?.l || '57%',
+            top: fishSpots[s.id]?.t || '35%',
             transitionDuration: `${sailOutDuration}ms`,
             fishingStartTime: now,
             fishingEndTime: now + fishingDurationMs,
@@ -6543,8 +6543,8 @@ export default function App() {
               ...s,
               moving: true,
               lastMoveTime: Date.now(),
-              left: docks[s.id]?.l || '26%',
-              top: docks[s.id]?.t || '51%',
+              left: docks[s.id]?.l || '27%',
+              top: docks[s.id]?.t || '35%',
               transitionDuration: `${returnTripDuration}ms`
             };
           }
@@ -6555,9 +6555,9 @@ export default function App() {
       // After the sailing trip finishes, settle the ship at dock, face right, and stop moving
       setTimeout(() => {
         // Trigger water splash and gold particles at dock coordinates
-        const dockPos = docks[targetShipId] || { l: '26%', t: '51%' };
+        const dockPos = docks[targetShipId] || { l: '26%', t: '50%' };
         const sx = parseFloat(dockPos.l) || 26;
-        const sy = parseFloat(dockPos.t) || 51;
+        const sy = parseFloat(dockPos.t) || 50;
         
         window.dispatchEvent(new CustomEvent('spawn-pirate-particles', {
           detail: { x: sx, y: sy, type: 'water-splash', count: 15 }
@@ -7287,8 +7287,8 @@ export default function App() {
           id: nextId,
           name: extraId === 'royal' ? 'المدمرة الملكية الأسطورية' : 'سفينة المغامر المطورة',
           status: 'docked',
-          left: docks[nextId]?.l || '29%',
-          top: docks[nextId]?.t || '66%',
+          left: docks[nextId]?.l || '32%',
+          top: docks[nextId]?.t || '72%',
           scaleX: 1,
           moving: false,
           exists: true,
@@ -13950,8 +13950,8 @@ export default function App() {
               getInspectedPlayerShips(inspectedPlayer).filter((s: any) => s.exists !== false).map((ship: any, index: number) => {
                 // Get real-time position coordinates matching docks object near بيت السمك when docked
                 const dockKey = `s${ship.id || index + 1}`;
-                const fallbackPos = docks[ship.id] || docks[dockKey] || docks[`s${index + 1}`] || { l: '27%', t: '43%' };
-                const fishPos = fishSpots[ship.id] || fishSpots[dockKey] || fishSpots[`s${index + 1}`] || { l: '42%', t: '43%' };
+                const fallbackPos = docks[ship.id] || docks[dockKey] || docks[`s${index + 1}`] || { l: '27%', t: '35%' };
+                const fishPos = fishSpots[ship.id] || fishSpots[dockKey] || fishSpots[`s${index + 1}`] || { l: '57%', t: '35%' };
                 const shipLeft = ship.status === 'fishing' ? fishPos.l : fallbackPos.l;
                 const shipTop = ship.status === 'fishing' ? fishPos.t : fallbackPos.t;
                 const shipScaleX = typeof ship.scaleX === 'number' ? ship.scaleX : 1;
