@@ -9951,16 +9951,16 @@ export default function App() {
           right: 0;
           width: 100%;
           height: 162px !important;
-          background: url("https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/Aamaaq/refs/heads/main/background.jpg.png") center bottom/100% 100% no-repeat !important;
-          border-top: 3.5px solid rgba(234, 179, 8, 0.8) !important;
-          box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(254, 240, 138, 0.3) !important;
+          background: #081522 url("/assets/orig_bg.png") center bottom/cover no-repeat !important;
+          border-top: 1.5px solid rgba(15, 23, 42, 0.9) !important;
+          box-shadow: 0 -8px 25px rgba(0, 0, 0, 0.92) !important;
           display: flex !important;
           direction: ltr !important;
-          align-items: center !important;
+          align-items: flex-end !important;
           justify-content: space-evenly !important;
           z-index: 100 !important;
-          padding: 4px 10px 14px 10px !important;
-          gap: 6px !important;
+          padding: 4px 6px 10px 6px !important;
+          gap: 4px !important;
           overflow: visible !important;
           user-select: none !important;
           box-sizing: border-box !important;
@@ -9975,89 +9975,61 @@ export default function App() {
           display: flex !important;
           flex-direction: column !important;
           align-items: center !important;
-          justify-content: center !important;
+          justify-content: flex-end !important;
+          padding-bottom: 6px !important;
           overflow: visible !important;
           margin: 0 !important;
-          padding: 0 !important;
         }
 
         .nav-item::before {
           content: '';
           position: absolute;
-          top: 50%;
+          top: 45%;
           left: 50%;
           transform: translate(-50%, -50%);
-          width: 112px;
-          height: 112px;
+          width: 108px;
+          height: 108px;
           border-radius: 50%;
-          background: radial-gradient(circle, rgba(234, 179, 8, 0.22) 0%, rgba(202, 138, 4, 0.07) 50%, transparent 72%);
+          background: radial-gradient(circle, rgba(234, 179, 8, 0.16) 0%, rgba(202, 138, 4, 0.05) 50%, transparent 72%);
           pointer-events: none;
           transition: all 0.25s ease;
           z-index: 0;
         }
 
         .nav-item:hover::before {
+          width: 122px;
+          height: 122px;
+          background: radial-gradient(circle, rgba(250, 204, 21, 0.35) 0%, rgba(202, 138, 4, 0.12) 55%, transparent 75%);
+        }
+
+        .nav-item.active::before {
           width: 126px;
           height: 126px;
           background: radial-gradient(circle, rgba(250, 204, 21, 0.42) 0%, rgba(202, 138, 4, 0.15) 55%, transparent 75%);
         }
 
-        .nav-item.active::before {
-          width: 130px;
-          height: 130px;
-          background: radial-gradient(circle, rgba(56, 189, 248, 0.48) 0%, rgba(14, 165, 233, 0.18) 55%, transparent 75%);
-        }
-
         .nav-item img {
           position: relative !important;
           z-index: 1 !important;
-          max-width: 100% !important;
+          height: 142px !important;
+          width: auto !important;
+          max-width: 98% !important;
           object-fit: contain !important;
           image-rendering: -webkit-optimize-contrast !important;
           image-rendering: high-quality !important;
-          filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.95)) drop-shadow(0 0 6px rgba(250, 204, 21, 0.45)) brightness(1.26) contrast(1.16) saturate(1.2) !important;
+          filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.95)) !important;
           transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), filter 0.2s ease !important;
           pointer-events: none !important;
         }
 
-        /* Consistent navigation icons (-10% reduction for perfect harmony) */
-        .nav-item-clan img {
-          height: 144px !important;
-          width: auto !important;
-        }
-        .nav-item-rank img {
-          height: 126px !important;
-          width: auto !important;
-        }
-        .nav-item-friends img {
-          height: 126px !important;
-          width: auto !important;
-        }
-        .nav-item-storage img {
-          height: 126px !important;
-          width: auto !important;
-        }
-        .nav-item-shop img {
-          height: 126px !important;
-          width: auto !important;
-        }
-        .nav-item-chat img {
-          height: 152px !important;
-          width: auto !important;
-        }
-        .nav-item-settings img {
-          height: 156px !important;
-          width: auto !important;
-        }
-
         .nav-item:hover img {
-          transform: translateY(-5px) !important;
-          filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.95)) drop-shadow(0 0 12px rgba(250, 204, 21, 0.9)) brightness(1.38) contrast(1.2) saturate(1.25) !important;
+          transform: translateY(-4px) scale(1.03) !important;
+          filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 0.95)) drop-shadow(0 0 10px rgba(250, 204, 21, 0.75)) brightness(1.1) !important;
         }
 
         .nav-item.active img {
-          transform: translateY(-6px) !important;
-          filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.95)) drop-shadow(0 0 16px rgba(56, 189, 248, 0.95)) drop-shadow(0 0 4px #ffffff) brightness(1.42) contrast(1.22) saturate(1.22) !important;
+          transform: translateY(-5px) scale(1.05) !important;
+          filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.95)) drop-shadow(0 0 14px rgba(250, 204, 21, 0.9)) brightness(1.16) !important;
         }
 
         @keyframes pulseMedallion {
@@ -17775,60 +17747,76 @@ export default function App() {
         </div>
       )}
 
-      {/* ----------------- BOTTOM NAV TABS ----------------- */}
+      {/* ----------------- BOTTOM NAV TABS (100% MATCH TO IMG-20261128-WA0000_cc91ce53.jpg) ----------------- */}
       <div className="bottom-nav">
-        {/* 1. قبيلة (Tribe) */}
-        <div className={`nav-item nav-item-clan ${activeTab === 'tribes' ? 'active' : ''}`} onClick={() => setActiveTab('tribes')} title="قبيلة">
+        {/* 1. تحالف الأعماق (Alliance / Tribe) */}
+        <div 
+          className={`nav-item nav-item-clan ${activeTab === 'tribes' ? 'active' : ''}`} 
+          onClick={() => setActiveTab('tribes')} 
+          title="تحالف الأعماق"
+        >
           <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/clan.png" 
-            alt="قبيلة" 
+            src="/assets/icon_clan_alliance.png" 
+            alt="تحالف الأعماق" 
           />
         </div>
 
-        {/* 2. ترتيب (Leaderboard) */}
-        <div className={`nav-item nav-item-rank ${activeTab === 'leaderboard' ? 'active' : ''}`} onClick={() => setActiveTab('leaderboard')} title="ترتيب">
+        {/* 2. ترتيب الهجوم (Attack Ranking / Leaderboard) */}
+        <div 
+          className={`nav-item nav-item-rank ${activeTab === 'leaderboard' ? 'active' : ''}`} 
+          onClick={() => setActiveTab('leaderboard')} 
+          title="ترتيب الهجوم"
+        >
           <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/rank.png" 
-            alt="ترتيب" 
+            src="/assets/icon_rank_attack.png" 
+            alt="ترتيب الهجوم" 
           />
         </div>
 
-        {/* 3. أصدقاء (Friends) */}
-        <div className={`nav-item nav-item-friends ${activeTab === 'friends' ? 'active' : ''}`} onClick={() => setActiveTab('friends')} title="أصدقاء">
+        {/* 3. متجر (Shop) */}
+        <div 
+          className={`nav-item nav-item-shop ${activeTab === 'shop' ? 'active' : ''}`} 
+          onClick={() => setActiveTab('shop')} 
+          title="متجر"
+        >
           <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/friends.png" 
-            alt="أصدقاء" 
-          />
-        </div>
-
-        {/* 4. مخزن (Storage / Inventory) */}
-        <div className={`nav-item nav-item-storage ${activeTab === 'inventory' ? 'active' : ''}`} onClick={() => setActiveTab('inventory')} title="مخزن">
-          <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/storage.png" 
-            alt="مخزن" 
-          />
-        </div>
-
-        {/* 5. متجر (Shop) */}
-        <div className={`nav-item nav-item-shop ${activeTab === 'shop' ? 'active' : ''}`} onClick={() => setActiveTab('shop')} title="متجر">
-          <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/shop.png" 
+            src="/assets/icon_shop_market.png" 
             alt="متجر" 
           />
         </div>
 
-        {/* 6. شات (Chat) */}
-        <div className={`nav-item nav-item-chat ${activeTab === 'chat' ? 'active' : ''}`} onClick={() => setActiveTab('chat')} title="شات">
+        {/* 4. شنطة الأغراض (Backpack / Storage Inventory) */}
+        <div 
+          className={`nav-item nav-item-storage ${activeTab === 'inventory' ? 'active' : ''}`} 
+          onClick={() => setActiveTab('inventory')} 
+          title="شنطة الأغراض"
+        >
           <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/chat.png" 
+            src="/assets/icon_storage_backpack.png" 
+            alt="شنطة الأغراض" 
+          />
+        </div>
+
+        {/* 5. شات (Chat) */}
+        <div 
+          className={`nav-item nav-item-chat ${activeTab === 'chat' ? 'active' : ''}`} 
+          onClick={() => setActiveTab('chat')} 
+          title="شات"
+        >
+          <img 
+            src="/assets/icon_chat_bubble.png" 
             alt="شات" 
           />
         </div>
 
-        {/* 7. إعدادات (Settings) */}
-        <div className={`nav-item nav-item-settings ${activeTab === 'settings' ? 'active' : ''}`} onClick={() => setActiveTab('settings')} title="إعدادات">
+        {/* 6. إعدادات (Settings) */}
+        <div 
+          className={`nav-item nav-item-settings ${activeTab === 'settings' ? 'active' : ''}`} 
+          onClick={() => setActiveTab('settings')} 
+          title="إعدادات"
+        >
           <img 
-            src="https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/settings.png" 
+            src="/assets/icon_settings_wheel.png" 
             alt="إعدادات" 
           />
         </div>
