@@ -912,7 +912,6 @@ export default function App() {
   const [friendRequests, setFriendRequests] = useState<any[]>([]);
   const [incomingTribeJoinRequests, setIncomingTribeJoinRequests] = useState<TribeJoinRequest[]>([]);
   const [outgoingTribeJoinRequests, setOutgoingTribeJoinRequests] = useState<TribeJoinRequest[]>([]);
-  const notifiedTribeJoinRequestIdsRef = useRef<Set<string>>(new Set());
   const [incomingTribeInvitations, setIncomingTribeInvitations] = useState<TribeInvitation[]>([]);
   const notifiedTribeInviteIdsRef = useRef<Set<string>>(new Set());
   const [tribeId, setTribeId] = useState<string>(() => localStorage.getItem('pirate_tribe_id') || '');
@@ -4489,6 +4488,7 @@ export default function App() {
           createdAt: data.createdAt || new Date().toISOString()
         });
       });
+      if (list.length === 0) return;
       list.sort((a, b) => (b.power || 0) - (a.power || 0));
       setTribes(prev => {
         const map = new Map<string, any>();
@@ -5626,6 +5626,9 @@ export default function App() {
   }, [activeTab, inspectedPlayerShipVisit, inspectedPlayer, loadingFirebase, isPageHidden, drainPendingAttackVisuals]);
 
   // --- Live Firestore Friend Requests Subscription ---
+  const friendsRef = useRef<string[]>(friends);
+  friendsRef.current = friends;
+
   useEffect(() => {
     if (!isLoggedIn || !currentUser) return;
 
@@ -5657,9 +5660,10 @@ export default function App() {
       for (const d of snap.docs) {
         const data = d.data();
         const newFriendId = data.receiverId;
-        if (newFriendId && !friends.includes(newFriendId)) {
-          const updated = Array.from(new Set([...friends, newFriendId]));
-          setFriends(updated);
+        if (newFriendId && !friendsRef.current.includes(newFriendId)) {
+          const updated = Array.from(new Set([...friendsRef.current, newFriendId]));
+          friendsRef.current = updated;
+          setFriends(prev => (prev.includes(newFriendId) ? prev : Array.from(new Set([...prev, newFriendId]))));
           try {
             await updateDoc(doc(db, 'users', currentUser.uid), { friends: updated });
           } catch (e) {
@@ -5677,7 +5681,7 @@ export default function App() {
       unsubIncoming();
       unsubAccepted();
     };
-  }, [isLoggedIn, currentUser, friends]);
+  }, [isLoggedIn, currentUser]);
 
   // --- Live Firestore Tribe Join Requests Subscription (for Tribe Leaders & Applicants) ---
   useEffect(() => {
@@ -5728,21 +5732,6 @@ export default function App() {
 
         if (isForMeAsLeader && reqObj.applicantId !== currentUser.uid) {
           incomingList.push(reqObj);
-          if (!notifiedTribeJoinRequestIdsRef.current.has(d.id)) {
-            notifiedTribeJoinRequestIdsRef.current.add(d.id);
-            queueNotification({
-              id: 'tjr_notif_' + d.id,
-              type: 'TRIBE_JOIN',
-              title: '🛡️ طلب انضمام للقبيلة!',
-              message: `يرغب القبطان @${reqObj.applicantName} في الانضمام إلى قبيلة [${reqObj.tribeName}]`,
-              icon: reqObj.tribeEmblem || '🛡️',
-              authorId: reqObj.applicantId,
-              authorName: reqObj.applicantName,
-              tribeRequestId: reqObj.id,
-              createdAt: reqObj.createdAt || new Date().toISOString(),
-            });
-            showToast(`📩 طلب انضمام جديد للقبيلة من القبطان @${reqObj.applicantName}!`, 'info');
-          }
         }
 
         if (ev.attackerId === currentUser.uid) {
@@ -8084,20 +8073,6 @@ export default function App() {
     }
   };
 
-  const handleApproveTribeJoinById = (reqId: string) => {
-    const found = incomingTribeJoinRequests.find((r) => r.id === reqId);
-    if (found) {
-      void handleApproveTribeJoin(found);
-    }
-  };
-
-  const handleRejectTribeJoinById = (reqId: string) => {
-    const found = incomingTribeJoinRequests.find((r) => r.id === reqId);
-    if (found) {
-      void handleRejectTribeJoin(found);
-    }
-  };
-
   const handleSendTribeInvite = async (player: any, activeTribe: any) => {
     const currentUser = auth.currentUser;
     if (!currentUser || !player || !activeTribe) return;
@@ -9978,6 +9953,10 @@ export default function App() {
             padding: 22px;
             padding-bottom: calc(var(--bottom-nav-height) + 22px);
             overflow-y: auto;
+            overflow-x: hidden;
+            overscroll-behavior: none;
+            overscroll-behavior-x: none;
+            touch-action: pan-y;
             direction: rtl;
             box-shadow: 0 18px 40px rgba(0,0,0,0.92);
             box-sizing: border-box;
@@ -17934,8 +17913,6 @@ export default function App() {
         onToggleSound={handleToggleNotifSound}
         onRevenge={handleRevenge}
         onOpenWarLog={() => setShowWarLogModal(true)}
-        onApproveTribeJoinById={handleApproveTribeJoinById}
-        onRejectTribeJoinById={handleRejectTribeJoinById}
         onAcceptTribeInviteById={handleAcceptTribeInviteById}
         onDeclineTribeInviteById={handleDeclineTribeInviteById}
       />

@@ -243,6 +243,9 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
         background:
           'radial-gradient(ellipse at top, #10213a 0%, #091322 55%, #050a14 100%)',
         direction: 'rtl',
+        overscrollBehavior: 'none',
+        overscrollBehaviorX: 'none',
+        touchAction: 'pan-y',
       }}
     >
       {/* Subtle ocean backdrop texture */}

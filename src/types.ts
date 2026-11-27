@@ -149,7 +149,7 @@ export interface TribeInvitation {
   createdAt?: string;
 }
 
-export type NotificationEventType = 'ATTACK' | 'SUPPORT' | 'MILESTONE' | 'TRIBE_JOIN' | 'TRIBE_INVITE';
+export type NotificationEventType = 'ATTACK' | 'SUPPORT' | 'MILESTONE' | 'TRIBE_INVITE';
 
 export interface GlobalNotification {
   id?: string;
@@ -164,7 +164,6 @@ export interface GlobalNotification {
   targetId?: string;
   targetName?: string;
   details?: string;
-  tribeRequestId?: string;
   tribeInviteId?: string;
   createdAt: string;
 }

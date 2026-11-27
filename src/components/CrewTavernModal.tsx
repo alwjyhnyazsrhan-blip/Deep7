@@ -194,25 +194,28 @@ export const CrewTavernModal: React.FC<CrewTavernModalProps> = ({
   // One-time auto-clean of any legacy non-standard crew IDs stored in ships state
   React.useEffect(() => {
     if (!isOpen || !setShips) return;
-    let needsUpdate = false;
-    const cleaned = ships.map(s => {
-      const sanitized = sanitizeShipCrew(s.assignedCrew);
-      const isDifferent = (s.assignedCrew || []).length !== sanitized.length;
-      if (isDifferent) {
-        needsUpdate = true;
-        return {
-          ...s,
-          assignedCrew: sanitized,
-          crewPower: sanitized.length * 15
-        };
-      }
-      return s;
+    setShips(prev => {
+      let needsUpdate = false;
+      const cleaned = prev.map(s => {
+        const sanitized = sanitizeShipCrew(s.assignedCrew);
+        const isDifferent = (s.assignedCrew || []).length !== sanitized.length;
+        if (isDifferent) {
+          needsUpdate = true;
+          return {
+            ...s,
+            assignedCrew: sanitized,
+            crewPower: sanitized.length * 15
+          };
+        }
+        return s;
+      });
+      if (!needsUpdate) return prev;
+      try {
+        localStorage.setItem('pirate_ships_v2', JSON.stringify(cleaned));
+      } catch {}
+      return cleaned;
     });
-    if (needsUpdate) {
-      setShips(cleaned);
-      localStorage.setItem('pirate_ships_v2', JSON.stringify(cleaned));
-    }
-  }, [isOpen, ships, setShips]);
+  }, [isOpen, setShips]);
 
   if (!isOpen) return null;
 

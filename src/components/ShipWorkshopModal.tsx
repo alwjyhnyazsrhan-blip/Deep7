@@ -59,10 +59,12 @@ export const ShipWorkshopModal: React.FC<ShipWorkshopModalProps> = ({
   return (
     /* 100% Transparent Backdrop so game background and harbor remain fully visible */
     <div 
-      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4 bg-transparent overflow-y-auto"
+      className="fixed inset-0 z-[120] flex items-center justify-center p-2 sm:p-4 bg-transparent overflow-y-auto overflow-x-hidden"
       style={{ 
         direction: 'rtl', 
-        fontFamily: '"Cairo", "Tajawal", system-ui, sans-serif'
+        fontFamily: '"Cairo", "Tajawal", system-ui, sans-serif',
+        overscrollBehaviorX: 'none',
+        touchAction: 'pan-y',
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();

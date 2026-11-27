@@ -29,16 +29,24 @@
           }
 
           if (physicalWidth < desktopWidth) {
-            var scale = Number((physicalWidth / desktopWidth).toFixed(4));
+            var scale = Math.floor((physicalWidth / desktopWidth) * 10000) / 10000;
             // تثبيت المقياس تماماً (minimum-scale = maximum-scale = scale) لمنع أي تكبير أو تصغير
             meta.setAttribute('content', 'width=' + desktopWidth + ', initial-scale=' + scale + ', minimum-scale=' + scale + ', maximum-scale=' + scale + ', user-scalable=no');
           } else {
             meta.setAttribute('content', 'width=' + desktopWidth + ', initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no');
           }
+          if (window.scrollX !== 0) {
+            window.scrollTo(0, window.scrollY || 0);
+          }
         }
 
         enforceDesktopSite();
         window.addEventListener('resize', enforceDesktopSite);
+        window.addEventListener('scroll', function() {
+          if (window.scrollX !== 0) {
+            window.scrollTo(0, window.scrollY || 0);
+          }
+        }, { passive: true });
         window.addEventListener('orientationchange', function() {
           setTimeout(enforceDesktopSite, 100);
         });
@@ -88,9 +96,13 @@
         padding: 0;
         width: 100%;
         min-width: 1024px;
+        max-width: 100%;
         height: 100%;
         overflow: hidden;
-        touch-action: pan-x pan-y;
+        overflow-x: hidden;
+        overscroll-behavior: none;
+        overscroll-behavior-x: none;
+        touch-action: pan-y;
         -webkit-user-select: none;
         user-select: none;
         background-color: #0b1329;

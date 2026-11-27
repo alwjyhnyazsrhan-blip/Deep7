@@ -679,7 +679,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             overflowY: 'auto',
             overflowX: 'hidden',
             WebkitOverflowScrolling: 'touch',
-            overscrollBehavior: 'contain',
+            overscrollBehavior: 'none',
             touchAction: 'pan-y',
             paddingRight: '2px',
             paddingLeft: '2px',

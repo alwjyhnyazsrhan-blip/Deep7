@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db } from '../firebase';
 import { collection, addDoc, doc, updateDoc, increment, getDocs, query, where } from 'firebase/firestore';
 import { TribeJoinRequest, TribeInvitation } from '../types';
@@ -790,7 +790,7 @@ const OceanGoldCornerFlourish: React.FC<{
     zIndex: 5,
     transform: transforms[position],
     ...(position.includes('top') ? { top: '-6px' } : { bottom: '-6px' }),
-    ...(position.includes('left') ? { left: '-6px' } : { right: '-6px' }),
+    ...(position.includes('left') ? { left: '-2px' } : { right: '-2px' }),
     filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.85))',
   };
   return (
@@ -1039,6 +1039,8 @@ export default function TribeView({
     }
   }, [tribeId]);
 
+  const tribeRootRef = useRef<HTMLDivElement | null>(null);
+
   // Sync initial screen if membership state changes externally
   useEffect(() => {
     if (!hasJoinedTribe && (screenMode === 'manage' || screenMode === 'donations' || screenMode === 'levels')) {
@@ -1046,27 +1048,31 @@ export default function TribeView({
     }
   }, [hasJoinedTribe, screenMode]);
 
-  // Seed default official tribe into directory list if empty (does NOT auto-enroll the player)
+  // Seed default official tribe into directory list if missing (runs once per mount / user change)
+  const hasSeededOfficialRef = useRef(false);
   useEffect(() => {
+    if (hasSeededOfficialRef.current) return;
     const officialExists = tribes.some((t) => t.name === 'ملوك الأعماق' || t.id === 'official_depth_kings');
-    if (officialExists) return;
+    if (officialExists) {
+      hasSeededOfficialRef.current = true;
+      return;
+    }
+    hasSeededOfficialRef.current = true;
 
+    let parsedLocal: any[] = [];
     try {
       const stored = localStorage.getItem('pirate_local_tribes');
       if (stored) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          if (setTribes) {
-            setTribes((prev) => {
-              const map = new Map();
-              [...prev, ...parsed].forEach((t) => map.set(t.id, t));
-              return Array.from(map.values());
-            });
-          }
-          return;
+          parsedLocal = parsed;
         }
       }
     } catch {}
+
+    const hasOfficialInLocal = parsedLocal.some(
+      (t) => t && (t.name === 'ملوك الأعماق' || t.id === 'official_depth_kings')
+    );
 
     const realCreatedAt = new Date().toISOString();
     const officialTribe = {
@@ -1085,19 +1091,31 @@ export default function TribeView({
       createdAt: realCreatedAt,
     };
 
+    const toMerge = hasOfficialInLocal ? parsedLocal : [officialTribe, ...parsedLocal];
+
     if (setTribes) {
       setTribes((prev) => {
-        if (prev.some((t) => t.name === 'ملوك الأعماق')) return prev;
-        return [officialTribe, ...prev];
+        const map = new Map<string, any>();
+        prev.forEach((t) => map.set(t.id, t));
+        let changed = false;
+        toMerge.forEach((t) => {
+          if (t && t.id && !map.has(t.id)) {
+            map.set(t.id, t);
+            changed = true;
+          }
+        });
+        return changed ? Array.from(map.values()) : prev;
       });
     }
 
-    try {
-      const curList = JSON.parse(localStorage.getItem('pirate_local_tribes') || '[]');
-      if (!curList.some((t: any) => t.name === 'ملوك الأعماق')) {
-        localStorage.setItem('pirate_local_tribes', JSON.stringify([officialTribe, ...curList]));
-      }
-    } catch {}
+    if (!hasOfficialInLocal) {
+      try {
+        const curList = JSON.parse(localStorage.getItem('pirate_local_tribes') || '[]');
+        if (Array.isArray(curList) && !curList.some((t: any) => t?.name === 'ملوك الأعماق' || t?.id === 'official_depth_kings')) {
+          localStorage.setItem('pirate_local_tribes', JSON.stringify([officialTribe, ...curList]));
+        }
+      } catch {}
+    }
 
     if (currentUser?.uid) {
       try {
@@ -1111,7 +1129,7 @@ export default function TribeView({
           .catch(() => {});
       } catch {}
     }
-  }, [tribes, currentUser?.uid, setTribes]);
+  }, [currentUser?.uid, setTribes]);
 
   const currentTribe = useMemo(() => {
     if (!hasJoinedTribe) return null;
@@ -1134,6 +1152,14 @@ export default function TribeView({
       lastUpdated: new Date().toISOString(),
     };
   }, [hasJoinedTribe, tribeId, tribes, tribeName, currentUser?.uid, username]);
+
+  const isLockedTribeChat = screenMode === 'manage' && Boolean(currentTribe) && manageTab === 'message';
+
+  useEffect(() => {
+    if (isLockedTribeChat && tribeRootRef.current) {
+      tribeRootRef.current.scrollTop = 0;
+    }
+  }, [isLockedTribeChat]);
 
   useEffect(() => {
     if (currentTribe) {
@@ -1654,11 +1680,14 @@ export default function TribeView({
 
   return (
     <div
+      ref={tribeRootRef}
       dir="rtl"
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 9999,
+        height: isLockedTribeChat && !isChatInputFocused ? '100dvh' : undefined,
+        maxHeight: isLockedTribeChat && !isChatInputFocused ? '100dvh' : undefined,
         background:
           screenMode === 'manage' && currentTribe
             ? 'linear-gradient(180deg, #031230 0%, #072255 50%, #031029 100%)'
@@ -1669,7 +1698,12 @@ export default function TribeView({
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        overflowY: 'auto',
+        overflowY: isLockedTribeChat && !isChatInputFocused ? 'hidden' : 'auto',
+        overflowX: 'hidden',
+        overscrollBehavior: 'none',
+        overscrollBehaviorY: 'none',
+        overscrollBehaviorX: 'none',
+        touchAction: isLockedTribeChat && !isChatInputFocused ? 'none' : 'pan-y',
         WebkitOverflowScrolling: 'touch',
         boxSizing: 'border-box',
       }}
@@ -1812,7 +1846,7 @@ export default function TribeView({
             <path d="M212 10C204 16 195 19 189 13" stroke="#c89e55" strokeWidth="2" strokeLinecap="round" />
           </svg>
         </div>
-      ) : screenMode === 'manage' && currentTribe ? (
+      ) : screenMode === 'manage' && currentTribe && manageTab !== 'message' ? (
         <div
           style={{
             position: 'relative',
@@ -1948,6 +1982,8 @@ export default function TribeView({
           alignItems: 'center',
           gap: screenMode === 'manage' && currentTribe ? '0px' : '32px',
           flex: 1,
+          minHeight: isLockedTribeChat && !isChatInputFocused ? 0 : undefined,
+          overflow: isLockedTribeChat && !isChatInputFocused ? 'hidden' : undefined,
         }}
       >
         {/* ===================== VIEW 1: MAIN NO-TRIBE SCREEN (EXACTLY MATCHING SCREENSHOT) ===================== */}
@@ -2214,7 +2250,7 @@ export default function TribeView({
               position: 'relative',
               width: '100%',
               maxWidth: '100%',
-              marginTop: '-6px',
+              marginTop: isLockedTribeChat ? '0px' : '-6px',
               borderRadius: '0px',
               border: '4px solid #d9a441',
               boxShadow:
@@ -2223,8 +2259,11 @@ export default function TribeView({
                 'linear-gradient(180deg, #06214d 0%, #0a3c82 44%, #07295e 85%, #04193d 100%)',
               display: 'flex',
               flexDirection: 'column',
+              flex: isLockedTribeChat && !isChatInputFocused ? 1 : undefined,
+              minHeight: isLockedTribeChat && !isChatInputFocused ? 0 : undefined,
               boxSizing: 'border-box',
-              overflow: 'visible',
+              overflow: isLockedTribeChat && !isChatInputFocused ? 'hidden' : 'visible',
+              overflowX: 'clip',
             }}
           >
             {/* Sculpted Gold Corner Flourishes */}
@@ -2305,10 +2344,12 @@ export default function TribeView({
                 position: 'relative',
                 zIndex: 2,
                 width: '100%',
-                padding: '18px 22px 22px 22px',
+                padding: isLockedTribeChat ? '12px 18px 14px 18px' : '18px 22px 22px 22px',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: '18px',
+                flex: isLockedTribeChat && !isChatInputFocused ? 1 : undefined,
+                minHeight: isLockedTribeChat && !isChatInputFocused ? 0 : undefined,
+                gap: isLockedTribeChat ? '12px' : '18px',
                 boxSizing: 'border-box',
               }}
             >
@@ -2320,6 +2361,7 @@ export default function TribeView({
                   gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
                   gap: '8px',
                   boxSizing: 'border-box',
+                  flexShrink: 0,
                 }}
               >
                 {(
@@ -2720,7 +2762,7 @@ export default function TribeView({
                           لا يوجد قباطنة متاحون للدعوة حالياً.
                         </div>
                       ) : (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '240px', overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '240px', overflowY: 'auto', overflowX: 'hidden', overscrollBehaviorX: 'none', touchAction: 'pan-y' }}>
                           {realPlayers
                             .filter((p) => (p.userId || p.id) !== currentUser?.uid && p.tribeId !== currentTribe.id)
                             .slice(0, 12)
@@ -3427,7 +3469,7 @@ export default function TribeView({
                     }
 
                     return (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '340px', overflowY: 'auto' }}>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '340px', overflowY: 'auto', overflowX: 'hidden', overscrollBehaviorX: 'none', touchAction: 'pan-y' }}>
                         {availablePlayers.slice(0, 20).map((p) => {
                           const pId = p.userId || p.id;
                           const isInvited = invitedPlayerIds.includes(pId);
@@ -3531,18 +3573,36 @@ export default function TribeView({
 
               return (
                 <div
-                  style={{
-                    position: 'relative',
-                    width: 'calc(100% + 36px)',
-                    marginLeft: '-18px',
-                    marginRight: '-18px',
-                    aspectRatio: '941 / 1460',
-                    borderRadius: '10px',
-                    overflow: 'hidden',
-                    boxShadow: '0 14px 32px rgba(0, 0, 0, 0.85)',
-                    userSelect: 'none',
-                  }}
+                  style={
+                    isChatInputFocused
+                      ? {
+                          width: '100%',
+                          display: 'flex',
+                          justifyContent: 'center',
+                        }
+                      : {
+                          flex: 1,
+                          minHeight: 0,
+                          width: '100%',
+                          containerType: 'size',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }
+                  }
                 >
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: isChatInputFocused ? '100%' : 'min(100cqw, calc(100cqh * 941 / 1460))',
+                      height: isChatInputFocused ? undefined : 'min(100cqh, calc(100cqw * 1460 / 941))',
+                      aspectRatio: isChatInputFocused ? '941 / 1460' : undefined,
+                      borderRadius: '10px',
+                      overflow: 'hidden',
+                      boxShadow: '0 14px 32px rgba(0, 0, 0, 0.85)',
+                      userSelect: 'none',
+                    }}
+                  >
                   <img
                     src="/assets/aistudio/IMG-20261126-WA0032_a204d19c.jpg"
                     alt="شات القبيلة"
@@ -3571,6 +3631,9 @@ export default function TribeView({
                           'radial-gradient(ellipse at 50% 50%, #f1d399 72%, #e3bc77 92%, rgba(227, 188, 119, 0.96) 100%)',
                         boxShadow: 'inset 0 0 18px rgba(120, 70, 16, 0.25)',
                         overflowY: 'auto',
+                        overflowX: 'hidden',
+                        overscrollBehaviorX: 'none',
+                        touchAction: 'pan-y',
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '8px',
@@ -3674,6 +3737,7 @@ export default function TribeView({
                       zIndex: 5,
                     }}
                   />
+                  </div>
                 </div>
               );
             })()}
@@ -3788,6 +3852,7 @@ export default function TribeView({
                   fontWeight: '900',
                   textShadow: '0 2px 5px rgba(0,0,0,0.95)',
                   boxSizing: 'border-box',
+                  flexShrink: 0,
                 }}
               >
                 <span style={{ fontSize: '28px', color: '#facc15', textShadow: '0 2px 4px rgba(0,0,0,0.9)' }}>▶</span>
