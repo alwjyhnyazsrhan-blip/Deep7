@@ -1,12 +1,100 @@
 import express from "express";
 import path from "path";
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
 import { createServer as createViteServer } from "vite";
 import nodemailer from "nodemailer";
 import dotenv from "dotenv";
 import { requireAuth, AuthRequest } from "./src/middleware/auth.ts";
 import { adminDb } from "./src/lib/firebase-admin.ts";
+import { getRechargePackageById } from "./src/data/rechargeCatalog.ts";
 
 dotenv.config();
+
+const PAYMENT_SIGNING_SECRET =
+  (process.env.SESSION_SECRET || "").trim() || crypto.randomBytes(32).toString("hex");
+const VERIFIED_PAYMENTS_FILE = path.join(os.tmpdir(), "kingofdeep_verified_payments.json");
+
+interface VerifiedPaymentRecord {
+  uid: string;
+  packageId: string;
+  amountHalalas: number;
+  verifiedAt: string;
+}
+
+function loadVerifiedPaymentsLedger(): Record<string, VerifiedPaymentRecord> {
+  try {
+    if (fs.existsSync(VERIFIED_PAYMENTS_FILE)) {
+      const raw = fs.readFileSync(VERIFIED_PAYMENTS_FILE, "utf-8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        return parsed;
+      }
+    }
+  } catch (err) {
+    console.warn("Could not read verified payments ledger:", err);
+  }
+  return {};
+}
+
+function saveVerifiedPaymentsLedger(ledger: Record<string, VerifiedPaymentRecord>): void {
+  try {
+    fs.writeFileSync(VERIFIED_PAYMENTS_FILE, JSON.stringify(ledger, null, 2), "utf-8");
+  } catch (err) {
+    console.warn("Could not persist verified payments ledger:", err);
+  }
+}
+
+const verifiedPaymentsLedger: Record<string, VerifiedPaymentRecord> = loadVerifiedPaymentsLedger();
+
+function getPaymentGatewayState() {
+  const rawMoyasar = (process.env.MOYASAR_SECRET_KEY || "").trim();
+  const rawStripe = (process.env.STRIPE_SECRET_KEY || "").trim();
+
+  const moyasarTestRejected = rawMoyasar.length > 0 && !rawMoyasar.startsWith("sk_live_");
+  const stripeTestRejected =
+    rawStripe.length > 0 && !(rawStripe.startsWith("sk_live_") || rawStripe.startsWith("rk_live_"));
+
+  const moyasarEnabled = rawMoyasar.startsWith("sk_live_");
+  const stripeEnabled = rawStripe.startsWith("sk_live_") || rawStripe.startsWith("rk_live_");
+
+  return {
+    moyasarEnabled,
+    stripeEnabled,
+    moyasarKey: moyasarEnabled ? rawMoyasar : "",
+    stripeKey: stripeEnabled ? rawStripe : "",
+    moyasarTestRejected,
+    stripeTestRejected,
+    testKeyRejected: moyasarTestRejected || stripeTestRejected,
+    configured: moyasarEnabled || stripeEnabled,
+  };
+}
+
+function isSafeGatewayId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-zA-Z0-9_-]{8,128}$/.test(id.trim());
+}
+
+function resolveSafeOrigin(req: express.Request): string {
+  const configured = (process.env.APP_URL || "").trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+      // Fallback to request host
+    }
+  }
+  const rawProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const proto = rawProto === "http" ? "http" : "https";
+  const host = String(req.get("host") || "localhost:3000").replace(/[^a-zA-Z0-9.:-]/g, "");
+  return `${proto}://${host}`;
+}
 
 async function startServer() {
   const app = express();
@@ -18,6 +106,390 @@ async function startServer() {
   // Health check endpoint for container probes
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok" });
+  });
+
+  // Strict Real Payment Gateway Configuration (Non-secret public status)
+  app.get("/api/payments/config", (_req, res) => {
+    const gw = getPaymentGatewayState();
+    return res.json({
+      configured: gw.configured,
+      strictLiveOnly: true,
+      testKeyRejected: gw.testKeyRejected,
+      currency: "SAR",
+      providers: [
+        {
+          id: "moyasar",
+          label: "مدى / فيزا / ماستركارد / Apple Pay (Moyasar)",
+          enabled: gw.moyasarEnabled,
+          testKeyRejected: gw.moyasarTestRejected,
+        },
+        {
+          id: "stripe",
+          label: "بطاقة ائتمانية / Apple Pay / Google Pay (Stripe)",
+          enabled: gw.stripeEnabled,
+          testKeyRejected: gw.stripeTestRejected,
+        },
+      ],
+    });
+  });
+
+  // Strict Server-Side Checkout Session Creation (Live Payment Only)
+  app.post("/api/payments/create-checkout", requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: "يجب تسجيل الدخول أولاً لإتمام الشراء." });
+      }
+
+      const { packageId, provider } = req.body || {};
+      if (typeof packageId !== "string") {
+        return res.status(400).json({ success: false, error: "معرف الباقة غير صالح." });
+      }
+
+      const pkg = getRechargePackageById(packageId);
+      if (!pkg) {
+        return res.status(400).json({ success: false, error: "الباقة المطلوبة غير موجودة." });
+      }
+
+      const gw = getPaymentGatewayState();
+      const selectedProvider =
+        provider === "moyasar" || provider === "stripe"
+          ? provider
+          : gw.moyasarEnabled
+            ? "moyasar"
+            : gw.stripeEnabled
+              ? "stripe"
+              : null;
+
+      if (!selectedProvider || !gw.configured) {
+        return res.status(503).json({
+          success: false,
+          code: gw.testKeyRejected ? "TEST_KEY_REJECTED" : "PAYMENT_GATEWAY_NOT_CONFIGURED",
+          error: gw.testKeyRejected
+            ? "تم رفض مفتاح الاختبار التجريبي (sk_test). هذا النظام يقبل مفاتيح الدفع الحقيقية الفعلية (sk_live) فقط."
+            : "بوابة الدفع الحقيقية غير مفعلة على السيرفر بعد. لن يتم منح أي جواهر بدون ربط بوابة دفع حقيقية.",
+        });
+      }
+
+      const amountHalalas = Math.round(pkg.price * 100);
+      const orderId = `ord_${crypto.randomUUID()}`;
+      const origin = resolveSafeOrigin(req);
+
+      if (selectedProvider === "moyasar") {
+        if (!gw.moyasarEnabled) {
+          return res.status(gw.moyasarTestRejected ? 403 : 503).json({
+            success: false,
+            error: gw.moyasarTestRejected
+              ? "تم رفض مفتاح Moyasar التجريبي. يلزم مفتاح إنتاج حقيقي (sk_live_...)."
+              : "بوابة Moyasar غير مفعلة على السيرفر.",
+          });
+        }
+
+        const successUrl = `${origin}/?recharge_provider=moyasar&order_id=${encodeURIComponent(orderId)}&package_id=${encodeURIComponent(pkg.id)}`;
+        const backUrl = `${origin}/?recharge_cancelled=1&order_id=${encodeURIComponent(orderId)}`;
+        const authBasic = Buffer.from(`${gw.moyasarKey}:`).toString("base64");
+
+        const moyasarResp = await fetch("https://api.moyasar.com/v1/invoices", {
+          method: "POST",
+          headers: {
+            Authorization: `Basic ${authBasic}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            amount: amountHalalas,
+            currency: "SAR",
+            description: `${pkg.title} (${pkg.givesGems.toLocaleString("en-US")} جوهرة) - ملوك الأعماق`,
+            callback_url: successUrl,
+            success_url: successUrl,
+            back_url: backUrl,
+            metadata: {
+              orderId,
+              uid,
+              packageId: pkg.id,
+              amountHalalas: String(amountHalalas),
+            },
+          }),
+        });
+
+        const invoiceData: any = await moyasarResp.json().catch(() => ({}));
+        if (!moyasarResp.ok || !invoiceData?.id || !invoiceData?.url) {
+          return res.status(502).json({
+            success: false,
+            error: invoiceData?.message || "تعذر إنشاء فاتورة الدفع الحقيقية عبر Moyasar.",
+          });
+        }
+
+        return res.json({
+          success: true,
+          provider: "moyasar",
+          orderId,
+          gatewayId: invoiceData.id,
+          checkoutUrl: invoiceData.url,
+          packageId: pkg.id,
+          amount: pkg.price,
+          currency: "SAR",
+        });
+      }
+
+      if (!gw.stripeEnabled) {
+        return res.status(gw.stripeTestRejected ? 403 : 503).json({
+          success: false,
+          error: gw.stripeTestRejected
+            ? "تم رفض مفتاح Stripe التجريبي. يلزم مفتاح إنتاج حقيقي (sk_live_...)."
+            : "بوابة Stripe غير مفعلة على السيرفر.",
+        });
+      }
+
+      const params = new URLSearchParams({
+        mode: "payment",
+        "line_items[0][price_data][currency]": "sar",
+        "line_items[0][price_data][product_data][name]": pkg.title,
+        "line_items[0][price_data][product_data][description]": `${pkg.givesGems.toLocaleString("en-US")} جوهرة في ملوك الأعماق`,
+        "line_items[0][price_data][unit_amount]": String(amountHalalas),
+        "line_items[0][quantity]": "1",
+        client_reference_id: orderId,
+        "metadata[orderId]": orderId,
+        "metadata[uid]": uid,
+        "metadata[packageId]": pkg.id,
+        "metadata[amountHalalas]": String(amountHalalas),
+        success_url: `${origin}/?recharge_provider=stripe&order_id=${encodeURIComponent(orderId)}&package_id=${encodeURIComponent(pkg.id)}&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/?recharge_cancelled=1&order_id=${encodeURIComponent(orderId)}`,
+      });
+
+      const stripeResp = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${gw.stripeKey}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: params.toString(),
+      });
+
+      const sessionData: any = await stripeResp.json().catch(() => ({}));
+      if (!stripeResp.ok || !sessionData?.id || !sessionData?.url) {
+        return res.status(502).json({
+          success: false,
+          error: sessionData?.error?.message || "تعذر إنشاء جلسة الدفع الحقيقية عبر Stripe.",
+        });
+      }
+
+      if (sessionData.livemode !== true) {
+        return res.status(403).json({
+          success: false,
+          error: "تم رفض الجلسة لأنها ليست في وضع الدفع الحي الحقيقي (livemode).",
+        });
+      }
+
+      return res.json({
+        success: true,
+        provider: "stripe",
+        orderId,
+        gatewayId: sessionData.id,
+        checkoutUrl: sessionData.url,
+        packageId: pkg.id,
+        amount: pkg.price,
+        currency: "SAR",
+      });
+    } catch (error: any) {
+      console.error("Create checkout error:", error);
+      return res.status(500).json({
+        success: false,
+        error: "حدث خطأ داخلي أثناء تجهيز عملية الدفع الحقيقية.",
+      });
+    }
+  });
+
+  // Strict Server-Side Payment Verification (Live Settlement Proof Only)
+  app.post("/api/payments/verify", requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: "يجب تسجيل الدخول للتحقق من الدفع." });
+      }
+
+      const { provider, gatewayId, packageId } = req.body || {};
+      if (provider !== "moyasar" && provider !== "stripe") {
+        return res.status(400).json({ success: false, error: "بوابة الدفع غير صالحة." });
+      }
+      if (!isSafeGatewayId(gatewayId)) {
+        return res.status(400).json({ success: false, error: "معرف عملية الدفع غير صالح." });
+      }
+
+      const gw = getPaymentGatewayState();
+      const pkgHint = typeof packageId === "string" ? getRechargePackageById(packageId) : undefined;
+      let resolvedPackageId = pkgHint?.id || "";
+      let verifiedAmountHalalas = 0;
+      let resolvedOrderId = "";
+
+      if (provider === "moyasar") {
+        if (!gw.moyasarEnabled) {
+          return res.status(gw.moyasarTestRejected ? 403 : 503).json({
+            success: false,
+            error: "بوابة Moyasar الحقيقية غير مفعلة للتحقق من الدفع.",
+          });
+        }
+
+        const authBasic = Buffer.from(`${gw.moyasarKey}:`).toString("base64");
+        const invResp = await fetch(
+          `https://api.moyasar.com/v1/invoices/${encodeURIComponent(gatewayId.trim())}`,
+          { headers: { Authorization: `Basic ${authBasic}` } }
+        );
+        const invoice: any = await invResp.json().catch(() => ({}));
+        if (!invResp.ok || !invoice?.id) {
+          return res.status(404).json({
+            success: false,
+            error: "تعذر العثور على الفاتورة في سجل بوابة Moyasar.",
+          });
+        }
+
+        const metaUid = invoice?.metadata?.uid;
+        const metaPkgId = invoice?.metadata?.packageId || resolvedPackageId;
+        const pkg = typeof metaPkgId === "string" ? getRechargePackageById(metaPkgId) : undefined;
+        if (!pkg || metaUid !== uid) {
+          return res.status(403).json({
+            success: false,
+            error: "بيانات الفاتورة لا تطابق حساب اللاعب أو الباقة.",
+          });
+        }
+
+        const expectedHalalas = Math.round(pkg.price * 100);
+        const isPaidInvoice = invoice.status === "paid";
+        const isSar = String(invoice.currency || "").toUpperCase() === "SAR";
+        const amountMatches = Number(invoice.amount) === expectedHalalas;
+        const paymentsList = Array.isArray(invoice.payments) ? invoice.payments : [];
+        const hasVerifiedPaidPayment =
+          paymentsList.length === 0 ||
+          paymentsList.some(
+            (p: any) =>
+              p?.status === "paid" &&
+              Number(p?.amount) === expectedHalalas &&
+              String(p?.currency || "").toUpperCase() === "SAR"
+          );
+
+        if (!isPaidInvoice || !isSar || !amountMatches || !hasVerifiedPaidPayment) {
+          return res.status(402).json({
+            success: false,
+            verified: false,
+            gatewayStatus: invoice.status || "unpaid",
+            error: "لم تكتمل عملية الدفع الحقيقية بنجاح لدى بوابة الدفع بعد.",
+          });
+        }
+
+        resolvedPackageId = pkg.id;
+        verifiedAmountHalalas = expectedHalalas;
+        resolvedOrderId = invoice?.metadata?.orderId || gatewayId.trim();
+      } else {
+        if (!gw.stripeEnabled) {
+          return res.status(gw.stripeTestRejected ? 403 : 503).json({
+            success: false,
+            error: "بوابة Stripe الحقيقية غير مفعلة للتحقق من الدفع.",
+          });
+        }
+
+        const sessResp = await fetch(
+          `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(gatewayId.trim())}?expand[]=payment_intent`,
+          { headers: { Authorization: `Bearer ${gw.stripeKey}` } }
+        );
+        const session: any = await sessResp.json().catch(() => ({}));
+        if (!sessResp.ok || !session?.id) {
+          return res.status(404).json({
+            success: false,
+            error: "تعذر العثور على جلسة الدفع في Stripe.",
+          });
+        }
+
+        if (session.livemode !== true) {
+          return res.status(403).json({
+            success: false,
+            error: "تم رفض العملية لأنها تمت في الوضع التجريبي (Test Mode) وليس الدفع الحقيقي.",
+          });
+        }
+
+        const metaUid = session?.metadata?.uid;
+        const metaPkgId = session?.metadata?.packageId || resolvedPackageId;
+        const pkg = typeof metaPkgId === "string" ? getRechargePackageById(metaPkgId) : undefined;
+        if (!pkg || metaUid !== uid) {
+          return res.status(403).json({
+            success: false,
+            error: "بيانات جلسة الدفع لا تطابق حساب اللاعب أو الباقة.",
+          });
+        }
+
+        const expectedHalalas = Math.round(pkg.price * 100);
+        const intentStatus =
+          typeof session.payment_intent === "object"
+            ? session.payment_intent?.status
+            : undefined;
+        const isPaid =
+          session.payment_status === "paid" && (!intentStatus || intentStatus === "succeeded");
+        const isSar = String(session.currency || "").toLowerCase() === "sar";
+        const amountMatches = Number(session.amount_total) === expectedHalalas;
+
+        if (!isPaid || !isSar || !amountMatches) {
+          return res.status(402).json({
+            success: false,
+            verified: false,
+            gatewayStatus: session.payment_status || "unpaid",
+            error: "لم تكتمل عملية الدفع الحقيقية بنجاح لدى Stripe بعد.",
+          });
+        }
+
+        resolvedPackageId = pkg.id;
+        verifiedAmountHalalas = expectedHalalas;
+        resolvedOrderId = session?.metadata?.orderId || session.client_reference_id || gatewayId.trim();
+      }
+
+      const finalPkg = getRechargePackageById(resolvedPackageId);
+      if (!finalPkg) {
+        return res.status(400).json({ success: false, error: "الباقة غير صالحة." });
+      }
+
+      const paymentRef = `${provider}:${gatewayId.trim()}`;
+      const existingRecord = verifiedPaymentsLedger[paymentRef];
+      if (existingRecord && existingRecord.uid !== uid) {
+        return res.status(403).json({
+          success: false,
+          error: "تم ربط هذه الفاتورة بحساب لاعب آخر ولا يمكن استخدامها.",
+        });
+      }
+
+      const verifiedAt = existingRecord?.verifiedAt || new Date().toISOString();
+      if (!existingRecord) {
+        verifiedPaymentsLedger[paymentRef] = {
+          uid,
+          packageId: finalPkg.id,
+          amountHalalas: verifiedAmountHalalas,
+          verifiedAt,
+        };
+        saveVerifiedPaymentsLedger(verifiedPaymentsLedger);
+      }
+
+      const signature = crypto
+        .createHmac("sha256", PAYMENT_SIGNING_SECRET)
+        .update(`${paymentRef}:${uid}:${finalPkg.id}:${verifiedAmountHalalas}:${verifiedAt}`)
+        .digest("hex");
+
+      return res.json({
+        success: true,
+        verified: true,
+        paymentRef,
+        orderId: resolvedOrderId,
+        packageId: finalPkg.id,
+        title: finalPkg.title,
+        price: finalPkg.price,
+        currency: "SAR",
+        givesGems: finalPkg.givesGems,
+        givesWeapons: finalPkg.givesWeapons || null,
+        verifiedAt,
+        signature,
+      });
+    } catch (error: any) {
+      console.error("Verify payment error:", error);
+      return res.status(500).json({
+        success: false,
+        error: "حدث خطأ أثناء التحقق من حالة الدفع لدى البوابة.",
+      });
+    }
   });
 
   // API Route: Database User Profile Sync & Fetch (Strictly targeting kingofdeep Cloud Firestore)

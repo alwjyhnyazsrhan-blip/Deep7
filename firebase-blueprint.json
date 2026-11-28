@@ -66,6 +66,10 @@
           "type": "boolean",
           "description": "Whether all ships in the harbor are destroyed"
         },
+        "fulfilledPaymentIds": {
+          "type": "array",
+          "description": "Verified payment gateway references already credited to prevent replay"
+        },
         "createdAt": {
           "type": "string",
           "description": "Creation timestamp",

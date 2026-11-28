@@ -119,6 +119,8 @@ export interface FinancialTransactionParams {
   weapons?: Record<string, number>;
   /** Description for logging and user messages */
   reason: string;
+  /** Verified gateway payment reference for one-time anti-replay fulfillment */
+  paymentOrderId?: string;
   /** Fallback local state callbacks if necessary */
   onLocalApply?: (result: {
     newGold: number;
@@ -256,6 +258,16 @@ export const executeFinancialTransaction = async (
                   committedFields.shieldInventory = params.shieldInventory;
                 }
 
+                if (params.paymentOrderId) {
+                  const fulfilledIds: string[] = Array.isArray(data.fulfilledPaymentIds)
+                    ? data.fulfilledPaymentIds.filter((id: unknown): id is string => typeof id === 'string')
+                    : [];
+                  if (fulfilledIds.includes(params.paymentOrderId)) {
+                    throw new Error('⚠️ تم استلام مكافأة عملية الدفع هذه مسبقاً ولا يمكن صرفها مرة أخرى.');
+                  }
+                  committedFields.fulfilledPaymentIds = [...fulfilledIds, params.paymentOrderId].slice(-100);
+                }
+
                 const updatePayload: Record<string, any> = {
                   ...committedFields,
                   updatedAt: new Date().toISOString()
@@ -355,6 +367,13 @@ export const executeFinancialTransaction = async (
   }
 
   // 3. Guest / Local session (when online)
+  if (params.paymentOrderId) {
+    return {
+      success: false,
+      error: '⚠️ يجب تسجيل الدخول بحساب حقيقي مرتبط بالسحابة لإتمام عمليات الشحن المالي.'
+    };
+  }
+
   // Still strictly verifies navigator.onLine
   if (params.onLocalApply) {
     params.onLocalApply({

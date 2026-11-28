@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { GOLD_COIN_ICON, PIRATE_SHOP_BG, WEAPON_SMALL_MISSILE_ICON, WEAPON_MEDIUM_MISSILE_ICON, WEAPON_LARGE_MISSILE_ICON, WEAPON_MEDIA_BOMB_ICON, WEAPON_ATOMIC_BOMB_ICON, SHIP_GUARDIAN_ICON, SHIP_GUARDIAN_BG, FIXER_SMALL_ICON, FIXER_SMALL_BG, FIXER_MEDIUM_ICON, FIXER_MEDIUM_BG, FIXER_LARGE_ICON, FIXER_LARGE_BG, FIXER_LEGENDARY_ICON, FIXER_LEGENDARY_BG, SAILOR_ICON, SAILOR_BG, GOLDEN_HUNTER_ICON, GOLDEN_HUNTER_BG, MARKET_EXPERT_ICON, MARKET_EXPERT_BG, LUCK_PIRATE_ICON, LUCK_PIRATE_BG, SHIP_PILOT_ICON, SHIP_PILOT_BG, SHIP_THIEF_ICON, SHIP_THIEF_BG, CREW_SHOP_ITEMS, WEAPONS_DATA } from '../data';
+import { RECHARGE_CATALOG, RechargePackageSpec } from '../data/rechargeCatalog';
+import { auth } from '../firebase';
 import { executeFinancialTransaction, isNetworkOnline, notifyOfflineBlocked } from '../services/financialTransaction';
 
 import rechargeShellGems from '../assets/images/recharge_shell_gems_1787165355968.jpg';
@@ -60,20 +62,8 @@ interface PirateShopProps {
   setUpgradeTargetSpec?: (spec: any) => void;
 }
 
-interface RechargePackage {
-  id: string;
-  title: string;
-  price: number;
-  baseGems: number;
-  bonusGems: number;
-  freePercent: number;
-  ribbon?: string;
+interface RechargePackage extends RechargePackageSpec {
   image: string;
-  artType: string;
-  artEmoji: string;
-  artSubEmoji: string;
-  givesGems: number;
-  givesWeapons?: { atomicBomb: number };
   theme: {
     btnGrad: string;
     btnBorder: string;
@@ -86,21 +76,35 @@ interface RechargePackage {
   };
 }
 
-const RECHARGE_PACKAGES: RechargePackage[] = [
-  {
-    id: 'pack_1000_gems',
-    title: 'عرض 1,000 جوهرة',
-    price: 5.99,
-    baseGems: 1000,
-    bonusGems: 100,
-    freePercent: 10,
-    ribbon: 'الأكثر مبيعاً',
+type PaymentProviderId = 'moyasar' | 'stripe';
+
+interface PaymentProviderStatus {
+  id: PaymentProviderId;
+  label: string;
+  enabled: boolean;
+  testKeyRejected?: boolean;
+}
+
+interface PaymentConfigState {
+  loading: boolean;
+  configured: boolean;
+  testKeyRejected: boolean;
+  providers: PaymentProviderStatus[];
+}
+
+interface PendingCheckoutOrder {
+  provider: PaymentProviderId;
+  orderId: string;
+  gatewayId: string;
+  checkoutUrl: string;
+  packageId: string;
+  title: string;
+  price: number;
+}
+
+const RECHARGE_VISUALS: Record<string, { image: string; theme: RechargePackage['theme'] }> = {
+  pack_1000_gems: {
     image: rechargeShellGems,
-    artType: 'shell',
-    artEmoji: '🦪',
-    artSubEmoji: '💎',
-    givesGems: 1100,
-    givesWeapons: { atomicBomb: 6 },
     theme: {
       btnGrad: 'linear-gradient(180deg, #9333ea 0%, #581c87 100%)',
       btnBorder: '#c084fc',
@@ -112,19 +116,8 @@ const RECHARGE_PACKAGES: RechargePackage[] = [
       innerGlow: 'rgba(168, 85, 247, 0.15)',
     },
   },
-  {
-    id: 'pack_4000_gems',
-    title: 'عرض 4,000 جوهرة',
-    price: 15.99,
-    baseGems: 4000,
-    bonusGems: 450,
-    freePercent: 11,
+  pack_4000_gems: {
     image: rechargeChestGems,
-    artType: 'chest1',
-    artEmoji: '📦',
-    artSubEmoji: '💎',
-    givesGems: 4450,
-    givesWeapons: { atomicBomb: 26 },
     theme: {
       btnGrad: 'linear-gradient(180deg, #2563eb 0%, #1e3a8a 100%)',
       btnBorder: '#60a5fa',
@@ -136,19 +129,8 @@ const RECHARGE_PACKAGES: RechargePackage[] = [
       innerGlow: 'rgba(59, 130, 246, 0.15)',
     },
   },
-  {
-    id: 'pack_15000_gems',
-    title: 'عرض 15,000 جوهرة',
-    price: 59.99,
-    baseGems: 15000,
-    bonusGems: 1800,
-    freePercent: 12,
+  pack_15000_gems: {
     image: rechargeBarrelGems,
-    artType: 'barrel',
-    artEmoji: '🛢️',
-    artSubEmoji: '💎',
-    givesGems: 16800,
-    givesWeapons: { atomicBomb: 100 },
     theme: {
       btnGrad: 'linear-gradient(180deg, #0284c7 0%, #075985 100%)',
       btnBorder: '#38bdf8',
@@ -160,23 +142,12 @@ const RECHARGE_PACKAGES: RechargePackage[] = [
       innerGlow: 'rgba(56, 189, 248, 0.15)',
     },
   },
-  {
-    id: 'pack_35000_gems',
-    title: 'عرض 35,000 جوهرة',
-    price: 119.99,
-    baseGems: 35000,
-    bonusGems: 4800,
-    freePercent: 13,
+  pack_35000_gems: {
     image: rechargeIronChest,
-    artType: 'chest2',
-    artEmoji: '🗝️',
-    artSubEmoji: '💎',
-    givesGems: 39800,
-    givesWeapons: { atomicBomb: 233 },
     theme: {
       btnGrad: 'linear-gradient(180deg, #059669 0%, #064e3b 100%)',
       btnBorder: '#34d399',
-      btnShadow: '0 0 14px rgba(168, 85, 247, 0.5), inset 0 1px 2px rgba(255,255,255,0.4)',
+      btnShadow: '0 0 14px rgba(16, 185, 129, 0.5), inset 0 1px 2px rgba(255,255,255,0.4)',
       tagBg: 'rgba(5, 150, 105, 0.25)',
       tagBorder: '#10b981',
       tagText: '#a7f3d0',
@@ -184,19 +155,8 @@ const RECHARGE_PACKAGES: RechargePackage[] = [
       innerGlow: 'rgba(16, 185, 129, 0.15)',
     },
   },
-  {
-    id: 'pack_75000_gems',
-    title: 'عرض 75,000 جوهرة',
-    price: 210.99,
-    baseGems: 75000,
-    bonusGems: 11000,
-    freePercent: 14,
+  pack_75000_gems: {
     image: rechargePirateShip,
-    artType: 'ship',
-    artEmoji: '⛵',
-    artSubEmoji: '🏴‍☠️',
-    givesGems: 86000,
-    givesWeapons: { atomicBomb: 500 },
     theme: {
       btnGrad: 'linear-gradient(180deg, #ca8a04 0%, #713f12 100%)',
       btnBorder: '#facc15',
@@ -208,19 +168,8 @@ const RECHARGE_PACKAGES: RechargePackage[] = [
       innerGlow: 'rgba(234, 179, 8, 0.15)',
     },
   },
-  {
-    id: 'pack_165000_gems',
-    title: 'عرض 165,000 جوهرة',
-    price: 409.99,
-    baseGems: 165000,
-    bonusGems: 26000,
-    freePercent: 15,
+  pack_165000_gems: {
     image: rechargeRoyalChest,
-    artType: 'royal_chest',
-    artEmoji: '👑',
-    artSubEmoji: '🧭',
-    givesGems: 191000,
-    givesWeapons: { atomicBomb: 1100 },
     theme: {
       btnGrad: 'linear-gradient(180deg, #dc2626 0%, #7f1d1d 100%)',
       btnBorder: '#f87171',
@@ -232,7 +181,12 @@ const RECHARGE_PACKAGES: RechargePackage[] = [
       innerGlow: 'rgba(239, 68, 68, 0.15)',
     },
   },
-];
+};
+
+const RECHARGE_PACKAGES: RechargePackage[] = RECHARGE_CATALOG.map((pkg) => ({
+  ...pkg,
+  ...RECHARGE_VISUALS[pkg.id],
+}));
 
 const BACKGROUND_ITEMS = [
   { id: 'pharaohs_bay', title: 'خليج الفراعنة 🌴', priceGold: 0, isFree: true, tag: 'مركبه الآن', rarity: 'نادر' },
@@ -281,67 +235,334 @@ export default function PirateShop({
     'defense' | 'hamour' | 'crew_services' | 'backgrounds' | 'recharge'
   >('defense');
   const [hideCards, setHideCards] = useState(false);
-  const [payingItem, setPayingItem] = useState<any | null>(null);
-  const [paymentStep, setPaymentStep] = useState<'details' | 'loading' | 'success'>('details');
+  const [payingItem, setPayingItem] = useState<RechargePackage | null>(null);
+  const [paymentStep, setPaymentStep] = useState<'select' | 'loading' | 'checkout' | 'verifying' | 'success' | 'error' | 'unavailable'>('select');
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfigState>({
+    loading: true,
+    configured: false,
+    testKeyRejected: false,
+    providers: [],
+  });
+  const [selectedProvider, setSelectedProvider] = useState<PaymentProviderId | null>(null);
+  const [checkoutOrder, setCheckoutOrder] = useState<PendingCheckoutOrder | null>(null);
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [paymentSuccessInfo, setPaymentSuccessInfo] = useState<{ title: string; addedGems: number } | null>(null);
+  const [restoreBanner, setRestoreBanner] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [isRestoringOrder, setIsRestoringOrder] = useState(false);
   const [weaponBuyMultipliers, setWeaponBuyMultipliers] = useState<Record<string, number>>({});
   const [globalWeaponMultiplier, setGlobalWeaponMultiplier] = useState<number>(1);
   const [crewBuyMultipliers, setCrewBuyMultipliers] = useState<Record<string, number>>({});
   const [globalCrewMultiplier, setGlobalCrewMultiplier] = useState<number>(1);
 
-  const [cardNumber, setCardNumber] = useState('4220 5689 3110 4452');
-  const [cardHolder, setCardHolder] = useState('القبطان الشجاع');
-  const [cardExpiry, setCardExpiry] = useState('12/29');
-  const [cardCvv, setCardCvv] = useState('789');
-
   const filteredRecharge = RECHARGE_PACKAGES;
 
-  const handlePay = (pkg: any) => {
+  const getPendingStorageKey = useCallback(() => {
+    const uid = auth.currentUser?.uid || 'anon';
+    return `kingofdeep_pending_recharge_${uid}`;
+  }, []);
+
+  const loadPaymentConfig = useCallback(async (): Promise<PaymentConfigState> => {
+    try {
+      const resp = await fetch('/api/payments/config');
+      const data = await resp.json().catch(() => ({}));
+      const providers: PaymentProviderStatus[] = Array.isArray(data?.providers) ? data.providers : [];
+      const nextState: PaymentConfigState = {
+        loading: false,
+        configured: Boolean(data?.configured),
+        testKeyRejected: Boolean(data?.testKeyRejected),
+        providers,
+      };
+      setPaymentConfig(nextState);
+      const firstEnabled = providers.find((p) => p.enabled);
+      if (firstEnabled) {
+        setSelectedProvider((prev) => (prev && providers.some((p) => p.id === prev && p.enabled) ? prev : firstEnabled.id));
+      } else {
+        setSelectedProvider(null);
+      }
+      return nextState;
+    } catch {
+      const fallback: PaymentConfigState = {
+        loading: false,
+        configured: false,
+        testKeyRejected: false,
+        providers: [],
+      };
+      setPaymentConfig(fallback);
+      return fallback;
+    }
+  }, []);
+
+  const verifyAndCreditOrder = useCallback(
+    async (order: { provider: PaymentProviderId; gatewayId: string; packageId: string; orderId?: string; title?: string }) => {
+      if (!isNetworkOnline()) {
+        notifyOfflineBlocked('التحقق من الدفع الحقيقي');
+        setPaymentError('⚠️ لا يوجد اتصال بالإنترنت للتحقق من بوابة الدفع.');
+        setPaymentStep('error');
+        return false;
+      }
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        setPaymentError('⚠️ يجب تسجيل الدخول بحساب فعلي مرتبط بالسحابة للتحقق من عملية الشحن.');
+        setPaymentStep('error');
+        return false;
+      }
+
+      setPaymentStep('verifying');
+      setPaymentError(null);
+
+      try {
+        const idToken = await currentUser.getIdToken();
+        const verifyResp = await fetch('/api/payments/verify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            provider: order.provider,
+            gatewayId: order.gatewayId,
+            packageId: order.packageId,
+          }),
+        });
+
+        const verifyData: any = await verifyResp.json().catch(() => ({}));
+        if (!verifyResp.ok || !verifyData?.verified || !verifyData?.paymentRef) {
+          setPaymentError(verifyData?.error || '❌ لم يتم تأكيد الدفع الحقيقي لدى بوابة الدفع بعد.');
+          setPaymentStep('error');
+          return false;
+        }
+
+        const addedGems = Number(verifyData.givesGems) || 0;
+        let nextWeapons = weapons;
+        if (verifyData.givesWeapons && typeof verifyData.givesWeapons === 'object') {
+          nextWeapons = { ...weapons };
+          Object.entries(verifyData.givesWeapons).forEach(([k, v]) => {
+            nextWeapons[k] = (nextWeapons[k] || 0) + Number(v || 0);
+          });
+        }
+
+        const txRes = await executeFinancialTransaction({
+          goldDelta: 0,
+          gemsDelta: addedGems,
+          weapons: nextWeapons,
+          paymentOrderId: verifyData.paymentRef,
+          reason: `شحن حقيقي موثق (${verifyData.title || order.title || 'باقة جواهر'})`,
+          onLocalApply: () => {
+            if (addedGems) setGems((prev) => prev + addedGems);
+            if (verifyData.givesWeapons) setWeapons(nextWeapons);
+          },
+        });
+
+        localStorage.removeItem(getPendingStorageKey());
+
+        if (!txRes.success) {
+          setPaymentError(txRes.error || 'تعذر قيد الجواهر بعد التحقق من الدفع.');
+          setPaymentStep('error');
+          return false;
+        }
+
+        if (typeof txRes.newGems === 'number') setGems(txRes.newGems);
+        if (verifyData.givesWeapons) setWeapons(nextWeapons);
+
+        setCheckoutOrder(null);
+        setPaymentSuccessInfo({
+          title: verifyData.title || order.title || 'باقة الجواهر',
+          addedGems,
+        });
+        setPaymentStep('success');
+        return true;
+      } catch {
+        setPaymentError('❌ تعذر الاتصال بخادم التحقق من الدفع. يرجى المحاولة مجدداً.');
+        setPaymentStep('error');
+        return false;
+      }
+    },
+    [getPendingStorageKey, setGems, setWeapons, weapons]
+  );
+
+  useEffect(() => {
+    void loadPaymentConfig();
+  }, [loadPaymentConfig]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const providerParam = params.get('recharge_provider');
+    const sessionParam = params.get('session_id');
+    const packageParam = params.get('package_id');
+    const cancelledParam = params.get('recharge_cancelled');
+
+    if (cancelledParam === '1') {
+      setShopSubTab('recharge');
+      setRestoreBanner({
+        type: 'info',
+        message: 'تم إلغاء عملية الدفع قبل السداد. لم يتم خصم أي مبلغ أو إضافة أي جواهر.',
+      });
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState({}, '', cleanUrl);
+      return;
+    }
+
+    if ((providerParam === 'stripe' || providerParam === 'moyasar') && auth.currentUser) {
+      let gatewayId = sessionParam || '';
+      let pkgId = packageParam || '';
+      if (!gatewayId) {
+        try {
+          const savedRaw = localStorage.getItem(getPendingStorageKey());
+          if (savedRaw) {
+            const saved = JSON.parse(savedRaw);
+            gatewayId = saved?.gatewayId || '';
+            pkgId = pkgId || saved?.packageId || '';
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const matchedPkg = RECHARGE_PACKAGES.find((p) => p.id === pkgId) || RECHARGE_PACKAGES[0];
+      if (gatewayId && matchedPkg) {
+        setShopSubTab('recharge');
+        setPayingItem(matchedPkg);
+        void verifyAndCreditOrder({
+          provider: providerParam,
+          gatewayId,
+          packageId: matchedPkg.id,
+          title: matchedPkg.title,
+        });
+      }
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  }, [getPendingStorageKey, verifyAndCreditOrder]);
+
+  const handlePay = async (pkg: RechargePackage) => {
     if (!isNetworkOnline()) {
       notifyOfflineBlocked(`شحن باقة ${pkg.title || 'الجواهر'}`);
       return;
     }
     setPayingItem(pkg);
-    setPaymentStep('details');
-  };
+    setPaymentError(null);
+    setPaymentSuccessInfo(null);
+    setCheckoutOrder(null);
 
-  const handleConfirmPay = async () => {
-    if (!isNetworkOnline()) {
-      notifyOfflineBlocked('شحن وتأكيد الباقة');
+    if (!auth.currentUser) {
+      setPaymentError('⚠️ لا يمكن إجراء عملية دفع حقيقية كزائر. يرجى تسجيل الدخول بحسابك أولاً لضمان تسليم الجواهر لحسابك.');
+      setPaymentStep('error');
       return;
     }
+
     setPaymentStep('loading');
-    setTimeout(async () => {
-      const addedGems = payingItem?.givesGems || 0;
-      const addedGold = payingItem?.givesGold || 0;
-      let nextWeapons = weapons;
-      if (payingItem?.givesWeapons) {
-        nextWeapons = { ...weapons };
-        Object.entries(payingItem.givesWeapons).forEach(([k, v]) => {
-          nextWeapons[k] = (nextWeapons[k] || 0) + (v as number);
+    const cfg = await loadPaymentConfig();
+    if (!cfg.configured) {
+      setPaymentStep('unavailable');
+      return;
+    }
+    setPaymentStep('select');
+  };
+
+  const handleStartRealCheckout = async () => {
+    if (!payingItem) return;
+    if (!isNetworkOnline()) {
+      notifyOfflineBlocked('بدء جلسة الدفع الحقيقية');
+      return;
+    }
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      setPaymentError('⚠️ يجب تسجيل الدخول بحساب فعلي أولاً.');
+      setPaymentStep('error');
+      return;
+    }
+    if (!selectedProvider) {
+      setPaymentStep('unavailable');
+      return;
+    }
+
+    setPaymentStep('loading');
+    setPaymentError(null);
+
+    try {
+      const idToken = await currentUser.getIdToken();
+      const resp = await fetch('/api/payments/create-checkout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          packageId: payingItem.id,
+          provider: selectedProvider,
+        }),
+      });
+      const data: any = await resp.json().catch(() => ({}));
+
+      if (!resp.ok || !data?.success || !data?.checkoutUrl || !data?.gatewayId) {
+        if (resp.status === 503 || resp.status === 403) {
+          setPaymentError(data?.error || 'بوابة الدفع الحقيقية غير مفعلة على السيرفر.');
+          setPaymentStep('unavailable');
+          return;
+        }
+        setPaymentError(data?.error || 'تعذر إنشاء جلسة الدفع الحقيقية.');
+        setPaymentStep('error');
+        return;
+      }
+
+      const pending: PendingCheckoutOrder = {
+        provider: data.provider,
+        orderId: data.orderId,
+        gatewayId: data.gatewayId,
+        checkoutUrl: data.checkoutUrl,
+        packageId: payingItem.id,
+        title: payingItem.title,
+        price: payingItem.price,
+      };
+      localStorage.setItem(getPendingStorageKey(), JSON.stringify(pending));
+      setCheckoutOrder(pending);
+      setPaymentStep('checkout');
+    } catch {
+      setPaymentError('❌ تعذر الاتصال بخادم الدفع. يرجى المحاولة مرة أخرى.');
+      setPaymentStep('error');
+    }
+  };
+
+  const handleRestorePurchases = async () => {
+    if (!isNetworkOnline()) {
+      notifyOfflineBlocked('استرجاع المشتريات');
+      return;
+    }
+    if (!auth.currentUser) {
+      setRestoreBanner({
+        type: 'error',
+        message: '⚠️ يجب تسجيل الدخول بحسابك أولاً لفحص المشتريات المعلقة.',
+      });
+      return;
+    }
+    const savedRaw = localStorage.getItem(getPendingStorageKey());
+    if (!savedRaw) {
+      setRestoreBanner({
+        type: 'info',
+        message: 'لا توجد أي فواتير دفع حقيقية معلقة بانتظار التأكيد على هذا الحساب.',
+      });
+      return;
+    }
+    try {
+      const saved: PendingCheckoutOrder = JSON.parse(savedRaw);
+      if (!saved?.gatewayId || !saved?.provider || !saved?.packageId) {
+        localStorage.removeItem(getPendingStorageKey());
+        setRestoreBanner({ type: 'info', message: 'لا توجد عمليات دفع صالحة للاسترجاع.' });
+        return;
+      }
+      setIsRestoringOrder(true);
+      const pkg = RECHARGE_PACKAGES.find((p) => p.id === saved.packageId) || RECHARGE_PACKAGES[0];
+      setPayingItem(pkg);
+      setCheckoutOrder(saved);
+      const ok = await verifyAndCreditOrder(saved);
+      if (ok) {
+        setRestoreBanner({
+          type: 'success',
+          message: `✅ تم التحقق من الفاتورة الحقيقية وتسليم جواهر [${pkg.title}] إلى حسابك بنجاح!`,
         });
       }
-
-      const res = await executeFinancialTransaction({
-        goldDelta: addedGold,
-        gemsDelta: addedGems,
-        weapons: nextWeapons,
-        reason: `شحن باقة (${payingItem?.title || 'باقة'})`,
-        onLocalApply: () => {
-          if (addedGems) setGems(prev => prev + addedGems);
-          if (addedGold) setGold(prev => prev + addedGold);
-          if (payingItem?.givesWeapons) setWeapons(nextWeapons);
-        }
-      });
-
-      if (res.success) {
-        if (typeof res.newGold === 'number') setGold(res.newGold);
-        if (typeof res.newGems === 'number') setGems(res.newGems);
-        if (payingItem?.givesWeapons) setWeapons(nextWeapons);
-        setPaymentStep('success');
-      } else {
-        setPaymentStep('details');
-      }
-    }, 1500);
+    } finally {
+      setIsRestoringOrder(false);
+    }
   };
 
 
@@ -1933,6 +2154,27 @@ export default function PirateShop({
               <span style={{ fontSize: '18px', color: '#38bdf8' }}>⚓</span>
             </div>
 
+            {/* Gateway Status Banner */}
+            {!paymentConfig.loading && !paymentConfig.configured && (
+              <div
+                style={{
+                  background: 'rgba(127, 29, 29, 0.35)',
+                  border: '1.5px solid rgba(248, 113, 113, 0.7)',
+                  borderRadius: '12px',
+                  padding: '10px 14px',
+                  color: '#fecaca',
+                  fontSize: '12.5px',
+                  fontWeight: 'bold',
+                  lineHeight: '1.6',
+                  textAlign: 'center',
+                }}
+              >
+                {paymentConfig.testKeyRejected
+                  ? '⛔ تم رفض مفتاح الدفع التجريبي (Test Mode). هذا النظام يعمل بالدفع الحي الحقيقي الصارم فقط ولا يقبل المفاتيح التجريبية.'
+                  : '🔒 بوابة الدفع الحقيقية غير مفعلة حالياً على السيرفر — لن يتم قبول أي دفع وهمي أو منح أي جواهر قبل ربط مفتاح الإنتاج الحقيقي (Moyasar / Stripe).'}
+              </div>
+            )}
+
             {/* Quick Restore & Warning Bar */}
             <div
               style={{
@@ -1941,8 +2183,10 @@ export default function PirateShop({
                 alignItems: 'stretch',
               }}
             >
-              <div
-                onClick={() => alert('🔄 جاري فحص عمليات الشراء عبر شبكة مدى... تم استعادة ومزامنة كافة باقاتك ورصيدك بنجاح!')}
+              <button
+                type="button"
+                disabled={isRestoringOrder}
+                onClick={handleRestorePurchases}
                 style={{
                   flex: '0 0 auto',
                   background: 'linear-gradient(180deg, #1e293b 0%, #0f172a 100%)',
@@ -1955,12 +2199,13 @@ export default function PirateShop({
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
-                  cursor: 'pointer',
+                  cursor: isRestoringOrder ? 'wait' : 'pointer',
                   whiteSpace: 'nowrap',
+                  opacity: isRestoringOrder ? 0.7 : 1,
                 }}
               >
-                <span>🔄 استرجاع المشتريات</span>
-              </div>
+                <span>{isRestoringOrder ? '⏳ جاري التحقق...' : '🔄 استرجاع المشتريات'}</span>
+              </button>
 
               <div
                 style={{
@@ -1979,9 +2224,54 @@ export default function PirateShop({
                   lineHeight: '1.4',
                 }}
               >
-                ⚠️ جميع المشتريات نهائية – الجواهر رقمية وتسلم فورياً.
+                ⚠️ الدفع يتم عبر بوابة دفع حقيقية مرخصة فقط — لا يتم تسليم الجواهر إلا بعد التأكيد البنكي الفعلي.
               </div>
             </div>
+
+            {restoreBanner && (
+              <div
+                style={{
+                  background:
+                    restoreBanner.type === 'success'
+                      ? 'rgba(6, 78, 59, 0.45)'
+                      : restoreBanner.type === 'error'
+                        ? 'rgba(127, 29, 29, 0.45)'
+                        : 'rgba(30, 41, 59, 0.7)',
+                  border: `1.5px solid ${
+                    restoreBanner.type === 'success'
+                      ? '#34d399'
+                      : restoreBanner.type === 'error'
+                        ? '#f87171'
+                        : '#38bdf8'
+                  }`,
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  color: '#fff',
+                  fontSize: '12.5px',
+                  fontWeight: 'bold',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                }}
+              >
+                <span>{restoreBanner.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setRestoreBanner(null)}
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#cbd5e1',
+                    cursor: 'pointer',
+                    fontSize: '14px',
+                    fontWeight: 'bold',
+                  }}
+                >
+                  ✕
+                </button>
+              </div>
+            )}
 
             {/* Packages Vertical List - Enlarged for mobile clarity */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '4px' }}>
@@ -2295,115 +2585,122 @@ export default function PirateShop({
         )}
       </div>
 
-      {/* Payment Modal */}
+      {/* Strict Real Payment Modal */}
       {payingItem && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(0,0,0,0.85)',
+            background: 'rgba(0,0,0,0.88)',
             zIndex: 300,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             padding: '20px',
+            direction: 'rtl',
           }}
         >
           <div
             style={{
-              background: '#150902',
-              border: '3px solid #ca8a04',
-              borderRadius: '16px',
-              maxWidth: '400px',
+              background: 'linear-gradient(180deg, #0f172a 0%, #070d1a 100%)',
+              border: '2px solid #ca8a04',
+              borderRadius: '18px',
+              maxWidth: '430px',
               width: '100%',
-              padding: '20px',
+              padding: '22px',
               color: '#fff',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.9)',
             }}
           >
-            {paymentStep === 'details' && (
+            {/* Package Summary Header */}
+            <div
+              style={{
+                background: 'rgba(30, 41, 59, 0.85)',
+                border: '1px solid rgba(250, 204, 21, 0.35)',
+                borderRadius: '12px',
+                padding: '12px 14px',
+                marginBottom: '16px',
+              }}
+            >
+              <div style={{ fontSize: '15px', fontWeight: '900', color: '#fde047' }}>{payingItem.title}</div>
+              <div style={{ fontSize: '12.5px', color: '#bae6fd', marginTop: '4px' }}>
+                ستحصل على: {payingItem.givesGems.toLocaleString()} جوهرة 💎 بعد تأكيد الدفع البنكي
+              </div>
+              <strong style={{ color: '#34d399', display: 'block', marginTop: '6px', fontSize: '16px' }}>
+                المبلغ المطلوب: {payingItem.price} ر.س
+              </strong>
+            </div>
+
+            {paymentStep === 'select' && (
               <div>
-                <h3 style={{ margin: '0 0 14px 0', color: '#fbbf24', fontSize: '16px', textAlign: 'center' }}>
-                  💳 بوابة الدفع الآمنة (مدى / فيزا)
+                <h3 style={{ margin: '0 0 12px 0', color: '#fbbf24', fontSize: '15.5px', textAlign: 'center' }}>
+                  🔒 اختر بوابة الدفع الحقيقية الآمنة
                 </h3>
 
-                <div
-                  style={{
-                    background: '#2c1505',
-                    border: '1px solid #78350f',
-                    borderRadius: '8px',
-                    padding: '10px',
-                    marginBottom: '14px',
-                    fontSize: '12.5px',
-                  }}
-                >
-                  <div>الباقة: {payingItem.title}</div>
-                  <strong style={{ color: '#10b981', display: 'block', marginTop: '4px', fontSize: '14px' }}>
-                    المبلغ: {payingItem.price} ر.س
-                  </strong>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '14px' }}>
+                  {paymentConfig.providers
+                    .filter((p) => p.enabled)
+                    .map((provider) => {
+                      const active = selectedProvider === provider.id;
+                      return (
+                        <button
+                          key={provider.id}
+                          type="button"
+                          onClick={() => setSelectedProvider(provider.id)}
+                          style={{
+                            width: '100%',
+                            textAlign: 'right',
+                            padding: '11px 14px',
+                            borderRadius: '10px',
+                            background: active ? 'rgba(16, 185, 129, 0.2)' : 'rgba(15, 23, 42, 0.9)',
+                            border: `1.5px solid ${active ? '#34d399' : '#334155'}`,
+                            color: '#fff',
+                            fontWeight: '800',
+                            fontSize: '13px',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                          }}
+                        >
+                          <span>{provider.label}</span>
+                          <span>{active ? '✅' : '○'}</span>
+                        </button>
+                      );
+                    })}
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px' }}>
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '3px', color: '#e5be9e' }}>رقم البطاقة:</label>
-                    <input
-                      type="text"
-                      value={cardNumber}
-                      onChange={e => setCardNumber(e.target.value)}
-                      style={{
-                        width: '100%',
-                        background: '#070301',
-                        border: '1px solid #4a2d18',
-                        borderRadius: '6px',
-                        padding: '8px',
-                        color: '#fff',
-                        direction: 'ltr',
-                      }}
-                    />
-                  </div>
+                <p style={{ fontSize: '11.5px', color: '#94a3b8', lineHeight: '1.6', marginBottom: '16px' }}>
+                  سيتم تحويلك إلى صفحة الدفع المشفرة الرسمية لبوابة الدفع لإتمام العملية ببطاقة مدى أو فيزا أو Apple Pay بشكل حقيقي وصارم.
+                </p>
 
-                  <div>
-                    <label style={{ display: 'block', marginBottom: '3px', color: '#e5be9e' }}>اسم حامل البطاقة:</label>
-                    <input
-                      type="text"
-                      value={cardHolder}
-                      onChange={e => setCardHolder(e.target.value)}
-                      style={{
-                        width: '100%',
-                        background: '#070301',
-                        border: '1px solid #4a2d18',
-                        borderRadius: '6px',
-                        padding: '8px',
-                        color: '#fff',
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: '10px', marginTop: '18px' }}>
+                <div style={{ display: 'flex', gap: '10px' }}>
                   <button
-                    onClick={handleConfirmPay}
+                    type="button"
+                    onClick={handleStartRealCheckout}
                     style={{
                       flex: 1,
                       background: 'linear-gradient(180deg, #10b981 0%, #059669 100%)',
                       color: '#fff',
                       border: 'none',
-                      borderRadius: '8px',
-                      padding: '10px',
-                      fontWeight: 'bold',
-                      fontSize: '13px',
+                      borderRadius: '10px',
+                      padding: '11px',
+                      fontWeight: '900',
+                      fontSize: '13.5px',
                       cursor: 'pointer',
                     }}
                   >
-                    إتمام الشحن الآمن 🔒
+                    المتابعة للدفع الحقيقي 🔒
                   </button>
                   <button
+                    type="button"
                     onClick={() => setPayingItem(null)}
                     style={{
-                      background: '#ef4444',
+                      background: '#334155',
                       color: '#fff',
                       border: 'none',
-                      borderRadius: '8px',
-                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      padding: '11px 16px',
                       fontWeight: 'bold',
                       fontSize: '13px',
                       cursor: 'pointer',
@@ -2415,29 +2712,187 @@ export default function PirateShop({
               </div>
             )}
 
-            {paymentStep === 'loading' && (
-              <div style={{ textAlign: 'center', padding: '20px 0' }}>
-                <strong style={{ fontSize: '14px', color: '#fbbf24' }}>جاري معالجة الشحن آمن عبر مدى...</strong>
+            {paymentStep === 'checkout' && checkoutOrder && (
+              <div style={{ textAlign: 'center' }}>
+                <h3 style={{ margin: '0 0 10px 0', color: '#38bdf8', fontSize: '16px' }}>
+                  💳 فاتورة الدفع الحقيقية جاهزة
+                </h3>
+                <p style={{ fontSize: '12.5px', color: '#cbd5e1', lineHeight: '1.7', marginBottom: '14px' }}>
+                  افتح صفحة الدفع الرسمية لإتمام السداد الفعلي بمبلغ <strong>{checkoutOrder.price} ر.س</strong>، ثم اضغط على زر التحقق لاستلام الجواهر.
+                </p>
+
+                <a
+                  href={checkoutOrder.checkoutUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    background: 'linear-gradient(180deg, #0284c7 0%, #0369a1 100%)',
+                    color: '#fff',
+                    textDecoration: 'none',
+                    borderRadius: '10px',
+                    padding: '12px',
+                    fontWeight: '900',
+                    fontSize: '14px',
+                    marginBottom: '10px',
+                    border: '1px solid #38bdf8',
+                  }}
+                >
+                  فتح صفحة الدفع الآمنة الرسمية 💳
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => verifyAndCreditOrder(checkoutOrder)}
+                  style={{
+                    width: '100%',
+                    background: 'linear-gradient(180deg, #10b981 0%, #059669 100%)',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '11px',
+                    fontWeight: '900',
+                    fontSize: '13.5px',
+                    cursor: 'pointer',
+                    marginBottom: '10px',
+                  }}
+                >
+                  تأكيد إتمام الدفع واستلام الجواهر 🔄
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPayingItem(null)}
+                  style={{
+                    width: '100%',
+                    background: '#334155',
+                    color: '#cbd5e1',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '9px',
+                    fontWeight: 'bold',
+                    fontSize: '12.5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  إغلاق
+                </button>
+              </div>
+            )}
+
+            {(paymentStep === 'loading' || paymentStep === 'verifying') && (
+              <div style={{ textAlign: 'center', padding: '22px 0' }}>
+                <strong style={{ fontSize: '14.5px', color: '#fbbf24' }}>
+                  {paymentStep === 'verifying'
+                    ? '⏳ جاري التحقق الصارم من السداد لدى بوابة الدفع...'
+                    : '⏳ جاري تجهيز فاتورة الدفع الحقيقية الآمنة...'}
+                </strong>
+              </div>
+            )}
+
+            {paymentStep === 'unavailable' && (
+              <div style={{ textAlign: 'center' }}>
+                <span style={{ fontSize: '38px', display: 'block', marginBottom: '8px' }}>🔒</span>
+                <strong style={{ fontSize: '15px', color: '#f87171', display: 'block', marginBottom: '8px' }}>
+                  الدفع الحقيقي غير مفعل على السيرفر
+                </strong>
+                <p style={{ fontSize: '12.5px', color: '#e2e8f0', lineHeight: '1.7', marginBottom: '16px' }}>
+                  {paymentError ||
+                    (paymentConfig.testKeyRejected
+                      ? 'تم رفض مفتاح الاختبار التجريبي. نظام الشحن مهيأ للعمل بمفاتيح الإنتاج الحقيقية (sk_live) فقط.'
+                      : 'تم إيقاف الدفع الوهمي والتجريبي نهائياً. لتفعيل الشحن الحقيقي، أضف مفتاح بوابة الدفع الحقيقية (MOYASAR_SECRET_KEY أو STRIPE_SECRET_KEY من النوع Live) في متغيرات البيئة على السيرفر.')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPayingItem(null)}
+                  style={{
+                    width: '100%',
+                    background: '#475569',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '10px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer',
+                  }}
+                >
+                  إغلاق
+                </button>
+              </div>
+            )}
+
+            {paymentStep === 'error' && (
+              <div style={{ textAlign: 'center' }}>
+                <span style={{ fontSize: '38px', display: 'block', marginBottom: '8px' }}>⚠️</span>
+                <strong style={{ fontSize: '15px', color: '#f87171', display: 'block', marginBottom: '8px' }}>
+                  لم يتم اعتماد الدفع
+                </strong>
+                <p style={{ fontSize: '12.5px', color: '#fecaca', lineHeight: '1.7', marginBottom: '16px' }}>
+                  {paymentError || 'تعذر التحقق من سداد هذه الفاتورة.'}
+                </p>
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  {checkoutOrder && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentStep('checkout')}
+                      style={{
+                        flex: 1,
+                        background: '#0284c7',
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: '10px',
+                        padding: '10px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      العودة لصفحة الفاتورة
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPayingItem(null)}
+                    style={{
+                      flex: 1,
+                      background: '#475569',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '10px',
+                      padding: '10px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    إغلاق
+                  </button>
+                </div>
               </div>
             )}
 
             {paymentStep === 'success' && (
               <div style={{ textAlign: 'center', padding: '10px 0' }}>
-                <span style={{ fontSize: '48px', display: 'block', marginBottom: '10px' }}>🎉</span>
-                <strong style={{ fontSize: '16px', color: '#10b981', display: 'block', marginBottom: '8px' }}>
-                  تمت عملية الشحن بنجاح!
+                <span style={{ fontSize: '46px', display: 'block', marginBottom: '10px' }}>🎉</span>
+                <strong style={{ fontSize: '16px', color: '#10b981', display: 'block', marginBottom: '6px' }}>
+                  تم تأكيد الدفع الحقيقي وشحن الجواهر بنجاح!
                 </strong>
+                {paymentSuccessInfo && (
+                  <div style={{ fontSize: '13px', color: '#fde047', marginBottom: '12px' }}>
+                    تمت إضافة {paymentSuccessInfo.addedGems.toLocaleString()} جوهرة إلى رصيدك.
+                  </div>
+                )}
                 <button
+                  type="button"
                   onClick={() => setPayingItem(null)}
                   style={{
                     background: '#f59e0b',
                     color: '#000',
                     border: 'none',
-                    borderRadius: '8px',
-                    padding: '8px 20px',
+                    borderRadius: '10px',
+                    padding: '9px 22px',
                     fontWeight: 'bold',
                     cursor: 'pointer',
-                    marginTop: '12px',
+                    marginTop: '8px',
                   }}
                 >
                   استلام الرصيد والعودة 🚢
