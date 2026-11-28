@@ -535,16 +535,30 @@ export const normalizeShipEnergyToCargo = <T extends Record<string, any>>(
   const baseCargo = spec?.cargo || (typeof ship.cargo === 'number' && ship.cargo > 0 ? ship.cargo : getShipCapacity(lvl));
   const newMax = getShipMaxHeart({ ...ship, level: lvl, cargo: baseCargo });
 
+  if (fallbackDestroyed) {
+    return {
+      ...ship,
+      cargo: baseCargo,
+      maxHeart: newMax,
+      heart: 0,
+      moving: false,
+      status: 'docked',
+      energySyncedToCargo: true,
+    };
+  }
+
   if (ship.energySyncedToCargo && ship.maxHeart === newMax) {
     const clampedHeart =
       typeof ship.heart === 'number'
         ? Math.max(0, Math.min(newMax, Math.round(ship.heart)))
-        : (fallbackDestroyed ? 0 : newMax);
+        : newMax;
     return {
       ...ship,
       cargo: baseCargo,
       maxHeart: newMax,
       heart: clampedHeart,
+      energySyncedToCargo: true,
+      ...(clampedHeart <= 0 ? { moving: false, status: 'docked' } : {}),
     };
   }
 
@@ -553,7 +567,7 @@ export const normalizeShipEnergyToCargo = <T extends Record<string, any>>(
       ? ship.maxHeart
       : (spec?.heart && spec.heart > 0 ? spec.heart : newMax);
 
-  let migratedHeart = fallbackDestroyed ? 0 : newMax;
+  let migratedHeart = newMax;
   if (typeof ship.heart === 'number') {
     if (ship.heart <= 0) {
       migratedHeart = 0;
@@ -569,6 +583,7 @@ export const normalizeShipEnergyToCargo = <T extends Record<string, any>>(
     maxHeart: newMax,
     heart: migratedHeart,
     energySyncedToCargo: true,
+    ...(migratedHeart <= 0 ? { moving: false, status: 'docked' } : {}),
   };
 };
 

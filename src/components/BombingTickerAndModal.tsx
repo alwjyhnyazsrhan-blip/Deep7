@@ -272,14 +272,13 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [unreadWhileHidden, setUnreadWhileHidden] = useState<boolean>(false);
 
-  // Update relative timestamps and countdown every second while active
+  // Update relative timestamps and countdown every second continuously
   useEffect(() => {
-    if (!visible && !isModalOpen) return;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [visible, isModalOpen]);
+  }, []);
 
   // Pulse indicator if a new bombing arrives while ticker is docked on the side edge
   useEffect(() => {
@@ -295,6 +294,20 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
   );
 
   const latestEvent = filteredEvents[0] || null;
+
+  // Active list events: notifications disappear from the list after 10 seconds
+  const listEvents = useMemo(() => {
+    return filteredEvents.filter((ev) => {
+      const evMs = new Date(ev.createdAt).getTime();
+      const refMs = Math.max(
+        evMs || 0,
+        ev.id === latestEvent?.id && latestPulseAt ? latestPulseAt : 0
+      );
+      if (!Number.isFinite(refMs) || refMs <= 0) return false;
+      const elapsedSec = (nowMs - refMs) / 1000;
+      return elapsedSec >= 0 && elapsedSec <= 10;
+    });
+  }, [filteredEvents, latestEvent?.id, latestPulseAt, nowMs]);
 
   // Sync clock immediately when a new bombing pulse/event arrives
   useEffect(() => {
@@ -465,7 +478,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                   alignItems: 'center',
                 }}
               >
-                {latestEvent && freshRemainingSec > 0 ? (
+                {latestEvent ? (
                   <div
                     key={latestEvent.id}
                     className="bomb-ticker-marquee"
@@ -1010,7 +1023,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                   touchAction: 'pan-y',
                 }}
               >
-                {filteredEvents.length === 0 ? (
+                {listEvents.length === 0 ? (
                   <div
                     style={{
                       padding: '44px 24px',
@@ -1021,16 +1034,23 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                     }}
                   >
                     <div style={{ fontSize: '44px', marginBottom: '8px' }}>⚓</div>
-                    لا توجد تفجيرات بقنبلة الموت الأسود أو رسالة التفجير حتى الآن
+                    لا توجد تفجيرات بقنبلة الموت الأسود أو رسالة التفجير حالياً
                   </div>
                 ) : (
-                  filteredEvents.map((ev, index) => {
+                  listEvents.map((ev, index) => {
                     const badge = WEAPON_BADGE_STYLES[ev.weaponType] || {
                       label: ev.weaponLabel,
                       bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
                       border: '#facc15',
                     };
                     const useSkullSuffix = ev.weaponType === 'ATOMIC_BOMB';
+                    const evMs = new Date(ev.createdAt).getTime();
+                    const refMs = Math.max(
+                      evMs || 0,
+                      ev.id === latestEvent?.id && latestPulseAt ? latestPulseAt : 0
+                    );
+                    const elapsedSec = Math.max(0, Math.floor((nowMs - refMs) / 1000));
+                    const remainingSec = Math.max(0, 10 - elapsedSec);
 
                     return (
                       <div
@@ -1038,7 +1058,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                         style={{
                           padding: '12px 14px',
                           borderBottom:
-                            index === filteredEvents.length - 1
+                            index === listEvents.length - 1
                               ? 'none'
                               : '1px solid #d9bf91',
                           display: 'flex',
@@ -1117,7 +1137,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                           <span> {useSkullSuffix ? '☠️' : 'باستخدام'}</span>
                         </div>
 
-                        {/* Leftmost: Relative Time + Yellow Filled Circle Clock Icon */}
+                        {/* Leftmost: Relative Time / Countdown + Yellow Filled Circle Clock Icon */}
                         <div
                           style={{
                             display: 'flex',
@@ -1132,11 +1152,11 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                               fontWeight: '900',
                               color: '#1e140a',
                               whiteSpace: 'nowrap',
-                              minWidth: '72px',
+                              minWidth: '82px',
                               textAlign: 'center',
                             }}
                           >
-                            {formatRelativeArabicTime(ev.createdAt, nowMs)}
+                            {remainingSec > 0 ? `الآن (${remainingSec} ث)` : 'الآن'}
                           </span>
                           <YellowClockIcon size={30} />
                         </div>

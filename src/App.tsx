@@ -673,6 +673,16 @@ export default function App() {
     customMessage?: string;
     time: string;
   } | null>(null);
+
+  // Auto-dismiss incoming attack alert card after 10 seconds
+  useEffect(() => {
+    if (!incomingAttackAlert) return;
+    const currentAlertId = incomingAttackAlert.id;
+    const dismissTimer = window.setTimeout(() => {
+      setIncomingAttackAlert((prev) => (prev?.id === currentAlertId ? null : prev));
+    }, 10000);
+    return () => window.clearTimeout(dismissTimer);
+  }, [incomingAttackAlert?.id]);
   const [incomingCombatFlash, setIncomingCombatFlash] = useState<boolean>(false);
   const [myAliasUids, setMyAliasUids] = useState<string[]>([]);
   const uidAliasToCanonicalRef = useRef<Record<string, string>>({});
@@ -1670,14 +1680,14 @@ export default function App() {
       ? player.ships
       : getInspectedPlayerShips(player);
     const updated = currentShips.map((s: any, idx: number) => {
-      const normalized = normalizeShipEnergyToCargo(s, Boolean(player.portDestroyed));
+      const normalized = normalizeShipEnergyToCargo(s, Boolean(player.portDestroyed || allShips));
       const isTarget = allShips
         ? true
         : (targetShipId ? s.id === targetShipId : false) || (typeof targetShipIndex === 'number' && idx === targetShipIndex);
       if (!isTarget) return normalized;
       const maxH = getShipMaxHeart(normalized);
       const currentHeart = typeof normalized.heart === 'number' ? Math.min(normalized.heart, maxH) : maxH;
-      const newHeart = Math.max(0, currentHeart - damage);
+      const newHeart = allShips ? 0 : Math.max(0, currentHeart - damage);
       return {
         ...normalized,
         maxHeart: maxH,
@@ -1687,7 +1697,7 @@ export default function App() {
       };
     });
     const activeUpdated = updated.filter((s: any) => s.exists !== false);
-    const allDestroyed = activeUpdated.length > 0 && activeUpdated.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
+    const allDestroyed = allShips || (activeUpdated.length > 0 && activeUpdated.every((s: any) => typeof s.heart === 'number' && s.heart <= 0));
     const targetKey = getTargetDefenderId(player) || player.id || player.userId;
     if (targetKey && !(auth.currentUser && targetKey === auth.currentUser.uid)) {
       const existingOverlay = recentAttackShipDamageRef.current[targetKey];
@@ -2306,30 +2316,28 @@ export default function App() {
     else if (selectedAdKey === 'luffy_grandeur') adTitle = '🔥 فخامة لوفي';
     else if (selectedAdKey === 'anf') adTitle = '👑 وإذا سطا خاف الأنام';
 
-    const flatDamage = 20000;
+    const flatDamage = 99999999;
     const baseShips = (targetSnapshot.ships && Array.isArray(targetSnapshot.ships) && targetSnapshot.ships.length > 0)
       ? targetSnapshot.ships
       : getInspectedPlayerShips(targetSnapshot);
 
     const updatedShips = baseShips.map((s: any) => {
-      const normalized = normalizeShipEnergyToCargo(s, targetSnapshot.portDestroyed);
+      const normalized = normalizeShipEnergyToCargo(s, true);
       const maxH = getShipMaxHeart(normalized);
-      const dmg = flatDamage;
-      const currentHeart = typeof normalized.heart === 'number' ? Math.min(normalized.heart, maxH) : maxH;
-      const newHeart = Math.max(0, currentHeart - dmg);
       return {
         ...normalized,
         maxHeart: maxH,
-        heart: newHeart,
+        heart: 0,
         energySyncedToCargo: true,
-        ...(newHeart <= 0 ? { moving: false, status: 'docked' } : {})
+        moving: false,
+        status: 'docked'
       };
     });
 
-    const allDestroyed = updatedShips.length > 0 && updatedShips.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
+    const allDestroyed = true;
     const nowIso = new Date().toISOString();
     const expiresAtIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    const resolvedSignMsg = trimmedCustom || (allDestroyed ? 'تم تدمير سفينك' : (adTitle || 'تم تدمير سفينك'));
+    const resolvedSignMsg = trimmedCustom || 'تم تدمير سفينك';
     const nextHarborSign: HarborSignData = {
       message: resolvedSignMsg,
       adKey: selectedAdKey,
@@ -2339,6 +2347,15 @@ export default function App() {
       createdAt: nowIso,
       expiresAt: expiresAtIso,
     };
+
+    if (targetDocId) {
+      recentAttackShipDamageRef.current[targetDocId] = {
+        ships: updatedShips,
+        portDestroyed: true,
+        baselineShipsKey: getShipsSignature(targetSnapshot.ships),
+        appliedAt: Date.now()
+      };
+    }
 
     const nowTime = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
     const newReport = {
@@ -2352,10 +2369,10 @@ export default function App() {
       goldChange: 0,
       time: nowTime,
       date: nowIso,
-      title: allDestroyed ? '🚨 رسالة التفجير: تم تدمير أسطولك ومينائك بالكامل!' : '📡 هجوم رسالة التفجير!',
+      title: '🚨 رسالة التفجير: تم تدمير أسطولك ومينائك بالكامل!',
       log: [
-        `📡 قام القبطان @${username} بإطلاق رسالة التفجير [${trimmedCustom || adTitle}] على مينائك ملحقاً ضرر ${flatDamage.toLocaleString()} من طاقة كل سفينة!`,
-        allDestroyed ? `🔥 دُمرت جميع سفن أسطولك بالكامل ودُمر الميناء وأصبح محترقاً ومشتعلاً!` : `⚠️ أصيبت سفن أسطولك بأضرار جسيمة، توجه للصيانة والترميم فوراً.`,
+        `📡 قام القبطان @${username} بإطلاق رسالة التفجير [${trimmedCustom || adTitle}] على مينائك!`,
+        `🔥 دُمرت جميع سفن أسطولك بالكامل ودُمر الميناء وأصبح محترقاً ومشتعلاً بالكامل!`,
         `⚠️ توجه فوراً إلى الميناء واضغط على [إعادة إعمار الميناء وترميم الأسطول].`
       ]
     };
@@ -2363,7 +2380,8 @@ export default function App() {
     if (targetDocId && db) {
       void createHarborEvent(targetDocId, 'AD_BOMB', {
         damage: flatDamage,
-        allDestroyed,
+        allDestroyed: true,
+        portDestroyed: true,
         adKey: selectedAdKey,
         adTitle,
         customMessage: trimmedCustom,
@@ -2382,7 +2400,9 @@ export default function App() {
         setVisitedHarborSign(nextHarborSign);
         setInspectedPlayer((prev: any) => prev && getTargetDefenderId(prev) === targetDocId
           ? {
-              ...applyWeaponDamageToPlayerState(prev, flatDamage, undefined, undefined, true),
+              ...prev,
+              ships: updatedShips,
+              portDestroyed: true,
               activeAd: selectedAdKey,
               harborSign: nextHarborSign
             }
@@ -2392,7 +2412,9 @@ export default function App() {
         setRealPlayers(prev => prev.map(p => {
           if (getTargetDefenderId(p) === targetDocId || p.id === targetDocId || p.userId === targetDocId) {
             return {
-              ...applyWeaponDamageToPlayerState(p, flatDamage, undefined, undefined, true),
+              ...p,
+              ships: updatedShips,
+              portDestroyed: true,
               activeAd: selectedAdKey,
               harborSign: nextHarborSign
             };
@@ -2413,7 +2435,7 @@ export default function App() {
       sendSecureChatMessage(
         'رسالة التفجير 📡',
         '📡',
-        `📡 رسالة التفجير! أطلق القبطان @${username} رسالة التفجير [${trimmedCustom || adTitle}] على أسطول القبطان @${targetSnapshot.username} وأنقص ${flatDamage.toLocaleString()} من طاقة السفن!`
+        `📡 رسالة التفجير! أطلق القبطان @${username} رسالة التفجير [${trimmedCustom || adTitle}] على أسطول القبطان @${targetSnapshot.username} ودمر جميع سفنه ومينائه بالكامل!`
       );
 
       if (trimmedCustom) {
@@ -2533,27 +2555,34 @@ export default function App() {
       return updated;
     });
 
-    const flatDamage = 70000;
+    const flatDamage = 99999999;
     const baseShips = (targetSnapshot.ships && Array.isArray(targetSnapshot.ships) && targetSnapshot.ships.length > 0)
       ? targetSnapshot.ships
       : getInspectedPlayerShips(targetSnapshot);
 
     const updatedShips = baseShips.map((s: any) => {
-      const normalized = normalizeShipEnergyToCargo(s, targetSnapshot.portDestroyed);
+      const normalized = normalizeShipEnergyToCargo(s, true);
       const maxH = getShipMaxHeart(normalized);
-      const dmg = flatDamage;
-      const currentHeart = typeof normalized.heart === 'number' ? Math.min(normalized.heart, maxH) : maxH;
-      const newHeart = Math.max(0, currentHeart - dmg);
       return {
         ...normalized,
         maxHeart: maxH,
-        heart: newHeart,
+        heart: 0,
         energySyncedToCargo: true,
-        ...(newHeart <= 0 ? { moving: false, status: 'docked' } : {})
+        moving: false,
+        status: 'docked'
       };
     });
 
-    const allDestroyed = updatedShips.length > 0 && updatedShips.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
+    const allDestroyed = true;
+
+    if (targetDocId) {
+      recentAttackShipDamageRef.current[targetDocId] = {
+        ships: updatedShips,
+        portDestroyed: true,
+        baselineShipsKey: getShipsSignature(targetSnapshot.ships),
+        appliedAt: Date.now()
+      };
+    }
 
     const nowTime = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
     const newReport = {
@@ -2567,10 +2596,10 @@ export default function App() {
       goldChange: 0,
       time: nowTime,
       date: new Date().toISOString(),
-      title: allDestroyed ? '🚨 كارثة الموت الأسود: تم تدمير أسطولك ومينائك بالكامل!' : '💣 قصف بقنبلة الموت الأسود!',
+      title: '🚨 كارثة الموت الأسود: تم تدمير أسطولك ومينائك بالكامل!',
       log: [
-        `💣 شن القبطان @${username} هجوماً فتاكاً بقنبلة الموت الأسود على مينائك ملحقاً ضرر ${flatDamage.toLocaleString()} من طاقة كل سفينة!`,
-        allDestroyed ? `🔥 دُمرت جميع سفن أسطولك بالكامل وغرقت في المياه وأصبح الميناء محترقاً ومدمراً!` : `⚠️ تعرضت سفن الأسطول لأضرار جسيمة للغاية، توجه للصيانة وترميم الهيكل فوراً.`,
+        `💣 شن القبطان @${username} هجوماً فتاكاً بقنبلة الموت الأسود على مينائك!`,
+        `🔥 دُمرت جميع سفن أسطولك بالكامل وغرقت في المياه وأصبح الميناء محترقاً ومدمراً بالكامل!`,
         `⚠️ اضغط على زر [إعادة إعمار الميناء وترميم الأسطول] لإصلاح الأضرار واستعادة أسطولك.`
       ]
     };
@@ -2578,7 +2607,8 @@ export default function App() {
     if (targetDocId && db) {
       void createHarborEvent(targetDocId, 'ATOMIC_BOMB', {
         damage: flatDamage,
-        allDestroyed,
+        allDestroyed: true,
+        portDestroyed: true,
         targetName: targetSnapshot.username || '',
         targetEmail: targetSnapshot.email || '',
         newReport
@@ -2592,13 +2622,21 @@ export default function App() {
 
       if (targetDocId) {
         setInspectedPlayer((prev: any) => prev && getTargetDefenderId(prev) === targetDocId
-          ? applyWeaponDamageToPlayerState(prev, flatDamage, undefined, undefined, true)
+          ? {
+              ...prev,
+              ships: updatedShips,
+              portDestroyed: true
+            }
           : prev
         );
 
         setRealPlayers(prev => prev.map(p => {
           if (getTargetDefenderId(p) === targetDocId || p.id === targetDocId || p.userId === targetDocId) {
-            return applyWeaponDamageToPlayerState(p, flatDamage, undefined, undefined, true);
+            return {
+              ...p,
+              ships: updatedShips,
+              portDestroyed: true
+            };
           }
           return p;
         }));
@@ -2607,10 +2645,10 @@ export default function App() {
       sendSecureChatMessage(
         'قنبلة الموت الأسود 💣',
         '💣',
-        `💣 قنبلة الموت الأسود! أطلق القبطان مباغتاً @${username} قنبلة الموت الأسود الفتاكة على ميناء القبطان @${targetSnapshot.username} وأنقص ${flatDamage.toLocaleString()} من طاقة جميع سفن الأسطول!`
+        `💣 قنبلة الموت الأسود! أطلق القبطان مباغتاً @${username} قنبلة الموت الأسود الفتاكة على ميناء القبطان @${targetSnapshot.username} ودمر جميع سفن الأسطول والميناء بالكامل!`
       );
 
-      showToast(`💥 تم إطلاق قنبلة الموت الأسود وإنقاص ${flatDamage.toLocaleString()} من طاقة أسطول الخصم!`, "success");
+      showToast(`💥 تم إطلاق قنبلة الموت الأسود وتدمير أسطول وميناء الخصم بالكامل!`, "success");
 
       setTimeout(() => {
         setIsShaking(false);
@@ -2674,6 +2712,18 @@ export default function App() {
         }
       } catch (err) {
         console.warn("Could not fetch fresh user profile snapshot directly, falling back to cache:", err);
+      }
+    }
+
+    const targetKey = getTargetDefenderId(freshPlayer) || freshPlayer?.id || freshPlayer?.userId;
+    if (targetKey && recentAttackShipDamageRef.current[targetKey]) {
+      const overlay = recentAttackShipDamageRef.current[targetKey];
+      if (Date.now() - overlay.appliedAt <= 600000) {
+        freshPlayer = {
+          ...freshPlayer,
+          ships: overlay.ships,
+          portDestroyed: overlay.portDestroyed
+        };
       }
     }
 
@@ -5365,13 +5415,13 @@ export default function App() {
               : (typeof ev.payload?.targetY === 'string' && ev.payload.targetY.includes('%') ? ev.payload.targetY : fallbackPos.t);
 
             workingShips = workingShips.map((s: any) => {
-              const normalized = normalizeShipEnergyToCargo(s);
+              const normalized = normalizeShipEnergyToCargo(s, isAreaAttack);
               const isHit = isAreaAttack || (resolvedTargetShipId ? normalized.id === resolvedTargetShipId : false);
               if (!isHit) return normalized;
 
               const maxH = getShipMaxHeart(normalized);
               const curH = typeof normalized.heart === 'number' ? Math.min(normalized.heart, maxH) : maxH;
-              const newH = Math.max(0, curH - dmg);
+              const newH = isAreaAttack ? 0 : Math.max(0, curH - dmg);
               return {
                 ...normalized,
                 maxHeart: maxH,
@@ -5383,8 +5433,8 @@ export default function App() {
             shipsChanged = true;
 
             const activeUpdated = workingShips.filter((s: any) => s.exists !== false);
-            const isAllDestroyed = activeUpdated.length > 0 && activeUpdated.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
-            workingPortDestroyed = isAllDestroyed;
+            const isAllDestroyed = isAreaAttack || (activeUpdated.length > 0 && activeUpdated.every((s: any) => typeof s.heart === 'number' && s.heart <= 0));
+            workingPortDestroyed = isAreaAttack ? true : isAllDestroyed;
             portChanged = true;
 
             const weaponMetaMap: Record<string, { title: string; icon: string }> = {
@@ -5990,12 +6040,18 @@ export default function App() {
         let lastAdKey: string | undefined;
         let lastAdTitle: string | undefined;
 
+        let hasActiveBombingDestruction = false;
         for (const docSnap of snapshot.docs) {
           const ev = docSnap.data();
-          if (ev?.type !== 'AD_BOMB' && ev?.type !== 'DETONATION_MESSAGE') continue;
-
           const createdIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : '';
           const createdMs = createdIso ? new Date(createdIso).getTime() : 0;
+          if (createdMs > 0 && nowMs - createdMs < 60 * 60 * 1000) {
+            if (ev?.type === 'ATOMIC_BOMB' || ev?.type === 'AD_BOMB' || ev?.payload?.allDestroyed) {
+              hasActiveBombingDestruction = true;
+            }
+          }
+
+          if (ev?.type !== 'AD_BOMB' && ev?.type !== 'DETONATION_MESSAGE') continue;
           if (!Number.isFinite(createdMs) || createdMs <= 0) continue;
 
           const expiresIso =
@@ -6034,6 +6090,29 @@ export default function App() {
               expiresAt: expiresIso,
             };
           }
+        }
+
+        if (hasActiveBombingDestruction) {
+          setInspectedPlayer((prev: any) => {
+            if (!prev) return prev;
+            if (prev.portDestroyed && Array.isArray(prev.ships) && prev.ships.length > 0 && prev.ships.every((s: any) => typeof s.heart === 'number' && s.heart <= 0)) {
+              return prev;
+            }
+            const currentShips = (prev.ships && Array.isArray(prev.ships) && prev.ships.length > 0)
+              ? prev.ships
+              : getInspectedPlayerShips(prev);
+            const destroyedShips = currentShips.map((s: any) => ({
+              ...normalizeShipEnergyToCargo(s, true),
+              heart: 0,
+              moving: false,
+              status: 'docked'
+            }));
+            return {
+              ...prev,
+              portDestroyed: true,
+              ships: destroyedShips
+            };
+          });
         }
 
         const curDocSign = getValidHarborSign(inspectedPlayerRef.current?.harborSign);
@@ -10850,7 +10929,7 @@ export default function App() {
                   }
                 }
 
-                const isShipDestroyed = typeof ship.heart === 'number' ? ship.heart <= 0 : portDestroyed;
+                const isShipDestroyed = Boolean(portDestroyed) || (typeof ship.heart === 'number' ? ship.heart <= 0 : false);
 
                 return (
                   <React.Fragment key={ship.id}>
@@ -11069,7 +11148,7 @@ export default function App() {
                         {(() => {
                           const timerState = getShipFishingTimerState(ship, timerNow);
                           const rawMaxH = getShipMaxHeart(ship);
-                          const curH = typeof ship.heart === 'number' ? Math.max(0, Math.min(ship.heart, rawMaxH)) : (portDestroyed ? 0 : rawMaxH);
+                          const curH = portDestroyed ? 0 : (typeof ship.heart === 'number' ? Math.max(0, Math.min(ship.heart, rawMaxH)) : rawMaxH);
                           const maxH = rawMaxH;
                           const energyPct = isShipDestroyed
                             ? 0
@@ -14345,7 +14424,7 @@ export default function App() {
                   }
                 }
 
-                const isShipDestroyed = typeof ship.heart === 'number' ? ship.heart <= 0 : Boolean(inspectedPlayer.portDestroyed);
+                const isShipDestroyed = Boolean(inspectedPlayer.portDestroyed) || (typeof ship.heart === 'number' ? ship.heart <= 0 : false);
 
                 return (
                   <div
@@ -14399,9 +14478,11 @@ export default function App() {
                       {(() => {
                         const normalizedVisited = normalizeShipEnergyToCargo({ ...ship, level: shipLevel }, Boolean(inspectedPlayer.portDestroyed));
                         const maxHeart = getShipMaxHeart(normalizedVisited);
-                        const currentHeart = typeof normalizedVisited.heart === 'number'
-                          ? Math.min(Math.max(0, normalizedVisited.heart), maxHeart)
-                          : (inspectedPlayer.portDestroyed ? 0 : maxHeart);
+                        const currentHeart = inspectedPlayer.portDestroyed
+                          ? 0
+                          : (typeof normalizedVisited.heart === 'number'
+                              ? Math.min(Math.max(0, normalizedVisited.heart), maxHeart)
+                              : maxHeart);
                         const energyPct = isShipDestroyed || currentHeart <= 0
                           ? 0
                           : (currentHeart >= maxHeart ? 100 : Math.max(1, Math.min(99, Math.round((currentHeart / maxHeart) * 100))));
@@ -14937,7 +15018,11 @@ export default function App() {
                         {(() => {
                           const normalizedSelected = normalizeShipEnergyToCargo(selectedVisitedShip, Boolean(inspectedPlayer.portDestroyed));
                           const maxHeart = getShipMaxHeart(normalizedSelected);
-                          const currentHeart = typeof normalizedSelected.heart === 'number' ? Math.min(Math.max(0, normalizedSelected.heart), maxHeart) : (inspectedPlayer.portDestroyed ? 0 : maxHeart);
+                          const currentHeart = inspectedPlayer.portDestroyed
+                            ? 0
+                            : (typeof normalizedSelected.heart === 'number'
+                                ? Math.min(Math.max(0, normalizedSelected.heart), maxHeart)
+                                : maxHeart);
                           return (
                             <span style={{ color: '#ef4444', fontWeight: '900', fontSize: '16px' }}>
                               {currentHeart.toLocaleString()} / {maxHeart.toLocaleString()}
@@ -14956,7 +15041,7 @@ export default function App() {
                     </div>
 
                     {/* Attack / Shelling Action Button */}
-                    {(typeof selectedVisitedShip.heart === 'number' ? selectedVisitedShip.heart > 0 : !inspectedPlayer.portDestroyed) && (
+                    {(!inspectedPlayer.portDestroyed && (typeof selectedVisitedShip.heart !== 'number' || selectedVisitedShip.heart > 0)) && (
                       <button
                         onClick={() => {
                           const validation = validateAttackOrSteal();
@@ -14990,7 +15075,7 @@ export default function App() {
                     )}
 
                     {/* Post-Attack / Destroyed Port Actions */}
-                    {Boolean(typeof selectedVisitedShip.heart === 'number' ? selectedVisitedShip.heart <= 0 : inspectedPlayer.portDestroyed) && (
+                    {Boolean(inspectedPlayer.portDestroyed || (typeof selectedVisitedShip.heart === 'number' && selectedVisitedShip.heart <= 0)) && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '8px' }}>
                         <div style={{
                           background: 'rgba(239, 68, 68, 0.2)',
