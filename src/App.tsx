@@ -2706,35 +2706,14 @@ export default function App() {
   };
 
   const getDestroyedShipStyles = (shipId: string | number) => {
-    const idStr = String(shipId);
-    if (idStr.endsWith('1') || idStr === 's1') {
-      return {
-        transform: 'rotate(-32deg) translateY(38px)',
-        statusLabel: 'مدمّرة بالكامل 🔥',
-        flames: [
-          { top: '10%', left: '20%', size: '30px', anim: 'bounce 0.8s infinite alternate' },
-          { top: '35%', left: '60%', size: '20px', anim: 'pulse 0.7s infinite alternate' }
-        ]
-      };
-    } else if (idStr.endsWith('2') || idStr === 's2') {
-      return {
-        transform: 'rotate(58deg) translateY(48px)',
-        statusLabel: 'غارقة جزئياً 🌊',
-        flames: [
-          { top: '20%', left: '50%', size: '36px', anim: 'pulse 0.9s infinite alternate' },
-          { top: '5%', left: '30%', size: '18px', anim: 'bounce 0.6s infinite alternate' }
-        ]
-      };
-    } else {
-      return {
-        transform: 'rotate(-18deg) translateY(28px)',
-        statusLabel: 'حطام محترق 💀',
-        flames: [
-          { top: '15%', left: '40%', size: '32px', anim: 'bounce 0.7s infinite alternate' },
-          { top: '40%', left: '15%', size: '22px', anim: 'pulse 0.5s infinite alternate' }
-        ]
-      };
-    }
+    return {
+      transform: '',
+      statusLabel: 'متضررة 🔴',
+      flames: [
+        { top: '15%', left: '30%', size: '28px', anim: 'bounce 0.8s infinite alternate' },
+        { top: '45%', left: '65%', size: '22px', anim: 'pulse 0.7s infinite alternate' }
+      ]
+    };
   };
 
   const getInspectedPlayerShips = (player: any) => {
