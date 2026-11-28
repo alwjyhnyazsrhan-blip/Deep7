@@ -5209,8 +5209,7 @@ export default function App() {
             shipsChanged = true;
 
             const activeUpdated = workingShips.filter((s: any) => s.exists !== false);
-            const isAllDestroyed = activeUpdated.length > 0 && activeUpdated.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
-            workingPortDestroyed = isAllDestroyed;
+            workingPortDestroyed = false;
             portChanged = true;
 
             const weaponMetaMap: Record<string, { title: string; icon: string }> = {
@@ -5233,7 +5232,7 @@ export default function App() {
               goldChange: 0,
               time: nowTime,
               date: new Date().toISOString(),
-              title: isAllDestroyed ? '🚨 تم تدمير أسطولك ومينائك بالكامل!' : `🚨 ${wMeta.title} على مينائك!`,
+              title: `🚨 ${wMeta.title} على مينائك!`,
               log: [`${wMeta.icon} قام القبطان @${attackerName} بمهاجمة مينائك (${wMeta.title}) ملحقاً ضرر ${dmg.toLocaleString()} من الطاقة!`]
             };
             const normalizedReport = {
