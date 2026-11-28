@@ -4840,10 +4840,7 @@ export default function App() {
           const type = ev?.type as BombingWeaponType | undefined;
           if (
             type !== 'ATOMIC_BOMB' &&
-            type !== 'AD_BOMB' &&
-            type !== 'ROCKET_LARGE' &&
-            type !== 'ROCKET_MEDIUM' &&
-            type !== 'ROCKET_SMALL'
+            type !== 'AD_BOMB'
           ) {
             return;
           }

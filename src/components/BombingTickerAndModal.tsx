@@ -686,8 +686,8 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'relative',
-              width: 'min(840px, 95vw)',
-              maxHeight: '90dvh',
+              width: 'min(780px, 94vw)',
+              maxHeight: '78dvh',
               borderRadius: '20px',
               border: '3px solid #eab308',
               background:
@@ -1053,15 +1053,15 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                               background: badge.bg,
                               border: `2px solid ${badge.border}`,
                               color: '#ffffff',
-                              padding: '3px 14px',
+                              padding: '4px 16px',
                               borderRadius: '9999px',
-                              fontSize: '17px',
+                              fontSize: '19px',
                               fontWeight: '900',
                               lineHeight: 1.25,
                               boxShadow:
                                 'inset 0 1px 1px rgba(255, 255, 255, 0.38), 0 2px 5px rgba(0, 0, 0, 0.35)',
                               whiteSpace: 'nowrap',
-                              minWidth: '108px',
+                              minWidth: '120px',
                             }}
                           >
                             {badge.label}
@@ -1074,7 +1074,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                             flex: 1,
                             minWidth: 0,
                             textAlign: 'center',
-                            fontSize: '20px',
+                            fontSize: '22px',
                             fontWeight: '900',
                             color: '#1e140a',
                             whiteSpace: 'nowrap',
@@ -1115,11 +1115,11 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                         >
                           <span
                             style={{
-                              fontSize: '18px',
+                              fontSize: '19px',
                               fontWeight: '900',
                               color: '#1e140a',
                               whiteSpace: 'nowrap',
-                              minWidth: '58px',
+                              minWidth: '64px',
                               textAlign: 'center',
                             }}
                           >
