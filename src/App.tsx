@@ -2706,14 +2706,35 @@ export default function App() {
   };
 
   const getDestroyedShipStyles = (shipId: string | number) => {
-    return {
-      transform: '',
-      statusLabel: 'متضررة 🔴',
-      flames: [
-        { top: '15%', left: '30%', size: '28px', anim: 'bounce 0.8s infinite alternate' },
-        { top: '45%', left: '65%', size: '22px', anim: 'pulse 0.7s infinite alternate' }
-      ]
-    };
+    const idStr = String(shipId);
+    if (idStr.endsWith('1') || idStr === 's1') {
+      return {
+        transform: 'rotate(-32deg) translateY(38px)',
+        statusLabel: 'مدمّرة بالكامل 🔥',
+        flames: [
+          { top: '10%', left: '20%', size: '30px', anim: 'bounce 0.8s infinite alternate' },
+          { top: '35%', left: '60%', size: '20px', anim: 'pulse 0.7s infinite alternate' }
+        ]
+      };
+    } else if (idStr.endsWith('2') || idStr === 's2') {
+      return {
+        transform: 'rotate(58deg) translateY(48px)',
+        statusLabel: 'غارقة جزئياً 🌊',
+        flames: [
+          { top: '20%', left: '50%', size: '36px', anim: 'pulse 0.9s infinite alternate' },
+          { top: '5%', left: '30%', size: '18px', anim: 'bounce 0.6s infinite alternate' }
+        ]
+      };
+    } else {
+      return {
+        transform: 'rotate(-18deg) translateY(28px)',
+        statusLabel: 'حطام محترق 💀',
+        flames: [
+          { top: '15%', left: '40%', size: '32px', anim: 'bounce 0.7s infinite alternate' },
+          { top: '40%', left: '15%', size: '22px', anim: 'pulse 0.5s infinite alternate' }
+        ]
+      };
+    }
   };
 
   const getInspectedPlayerShips = (player: any) => {
@@ -5209,7 +5230,8 @@ export default function App() {
             shipsChanged = true;
 
             const activeUpdated = workingShips.filter((s: any) => s.exists !== false);
-            workingPortDestroyed = false;
+            const isAllDestroyed = activeUpdated.length > 0 && activeUpdated.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
+            workingPortDestroyed = isAllDestroyed;
             portChanged = true;
 
             const weaponMetaMap: Record<string, { title: string; icon: string }> = {
@@ -5232,7 +5254,7 @@ export default function App() {
               goldChange: 0,
               time: nowTime,
               date: new Date().toISOString(),
-              title: `🚨 ${wMeta.title} على مينائك!`,
+              title: isAllDestroyed ? '🚨 تم تدمير أسطولك ومينائك بالكامل!' : `🚨 ${wMeta.title} على مينائك!`,
               log: [`${wMeta.icon} قام القبطان @${attackerName} بمهاجمة مينائك (${wMeta.title}) ملحقاً ضرر ${dmg.toLocaleString()} من الطاقة!`]
             };
             const normalizedReport = {
