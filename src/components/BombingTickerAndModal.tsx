@@ -291,18 +291,26 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
 
   const latestEvent = events[0] || null;
 
+  // Sync clock immediately when a new bombing pulse/event arrives
+  useEffect(() => {
+    if (latestPulseAt || latestEvent?.id) {
+      setNowMs(Date.now());
+    }
+  }, [latestPulseAt, latestEvent?.id]);
+
   const freshRemainingSec = useMemo(() => {
     if (!latestEvent) return 0;
     const evMs = new Date(latestEvent.createdAt).getTime();
     const refMs = Math.max(evMs || 0, latestPulseAt || 0);
     if (!refMs) return 0;
-    const elapsedSec = (nowMs - refMs) / 1000;
-    const totalWindowSec = 15;
+    const rawElapsedSec = (nowMs - refMs) / 1000;
+    const elapsedSec = rawElapsedSec < 0 && rawElapsedSec > -10 ? 0 : rawElapsedSec;
+    const totalWindowSec = 10;
     if (elapsedSec < 0 || elapsedSec >= totalWindowSec) return 0;
     return Math.ceil(totalWindowSec - elapsedSec);
   }, [latestEvent, latestPulseAt, nowMs]);
 
-  const freshProgressPct = Math.min(100, Math.max(0, (freshRemainingSec / 15) * 100));
+  const freshProgressPct = Math.min(100, Math.max(0, (freshRemainingSec / 10) * 100));
 
   const toggleHidden = (nextHidden: boolean) => {
     setIsHidden(nextHidden);
@@ -341,7 +349,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
           gap: 8px;
           white-space: nowrap;
           will-change: transform;
-          animation: bombTickerSlideText 16s linear infinite;
+          animation: bombTickerSlideText 10s linear infinite;
         }
         .bomb-ticker-bar:hover .bomb-ticker-marquee {
           animation-play-state: paused;
@@ -452,7 +460,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                   alignItems: 'center',
                 }}
               >
-                {latestEvent ? (
+                {latestEvent && freshRemainingSec > 0 ? (
                   <div
                     key={latestEvent.id}
                     className="bomb-ticker-marquee"

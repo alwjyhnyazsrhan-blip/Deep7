@@ -1477,32 +1477,34 @@ export default function App() {
         type === 'ROCKET_LARGE';
 
       if (isBombingWeapon) {
-        const weaponLabelMap: Record<BombingWeaponType, string> = {
-          ATOMIC_BOMB: 'قنبلة ذرية',
-          AD_BOMB: 'رسالة تفجير',
-          ROCKET_LARGE: 'صاروخ كبير',
-          ROCKET_MEDIUM: 'صاروخ متوسط',
-          ROCKET_SMALL: 'صاروخ صغير',
-        };
-        const wType = type as BombingWeaponType;
-        const optimisticEvent: GlobalBombingEvent = {
-          id: createdDocRef.id,
-          attackerId: currentUser.uid,
-          attackerName: actorName,
-          attackerAvatar: avatar || '☠️',
-          defenderId: resolvedDefenderId,
-          defenderName: targetName,
-          weaponType: wType,
-          weaponLabel: weaponLabelMap[wType],
-          adTitle: payload?.adTitle,
-          createdAt: new Date().toISOString(),
-        };
-        seenGlobalBombingIdsRef.current.add(createdDocRef.id);
-        setGlobalBombingEvents((prev) => [
-          optimisticEvent,
-          ...prev.filter((item) => item.id !== createdDocRef.id).slice(0, 39),
-        ]);
-        setLatestBombingPulseAt(Date.now());
+        if (type === 'ATOMIC_BOMB' || type === 'AD_BOMB') {
+          const weaponLabelMap: Record<BombingWeaponType, string> = {
+            ATOMIC_BOMB: 'قنبلة ذرية',
+            AD_BOMB: 'رسالة تفجير',
+            ROCKET_LARGE: 'صاروخ كبير',
+            ROCKET_MEDIUM: 'صاروخ متوسط',
+            ROCKET_SMALL: 'صاروخ صغير',
+          };
+          const wType = type as BombingWeaponType;
+          const optimisticEvent: GlobalBombingEvent = {
+            id: createdDocRef.id,
+            attackerId: currentUser.uid,
+            attackerName: actorName,
+            attackerAvatar: avatar || '☠️',
+            defenderId: resolvedDefenderId,
+            defenderName: targetName,
+            weaponType: wType,
+            weaponLabel: weaponLabelMap[wType],
+            adTitle: payload?.adTitle,
+            createdAt: new Date().toISOString(),
+          };
+          seenGlobalBombingIdsRef.current.add(createdDocRef.id);
+          setGlobalBombingEvents((prev) => [
+            optimisticEvent,
+            ...prev.filter((item) => item.id !== createdDocRef.id).slice(0, 39),
+          ]);
+          setLatestBombingPulseAt(Date.now());
+        }
         return true;
       }
 
@@ -4825,7 +4827,7 @@ export default function App() {
     const qBombings = query(
       collection(db, 'harborEvents'),
       orderBy('createdAt', 'desc'),
-      limit(45)
+      limit(100)
     );
 
     let initialLoaded = false;
