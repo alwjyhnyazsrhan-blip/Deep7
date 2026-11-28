@@ -13,6 +13,7 @@ import CrewTavernModal from './components/CrewTavernModal';
 import ParticlesEffect from './components/ParticlesEffect';
 import { InGameNotificationBanner } from './components/InGameNotificationBanner';
 import { BombingTickerAndModal, GlobalBombingEvent, BombingWeaponType } from './components/BombingTickerAndModal';
+import { HarborWoodenSign, HarborSignData } from './components/HarborWoodenSign';
 import { playNotificationSound } from './utils/notificationSound';
 import { LargeRocketExplosion } from './components/LargeRocketExplosion';
 import { MediumRocketExplosion } from './components/MediumRocketExplosion';
@@ -572,12 +573,15 @@ export default function App() {
     setChatMessages([]);
     setInspectedPlayer(null);
     setSelectedVisitedShip(null);
+    setHarborSign(null);
+    setVisitedHarborSign(null);
+    setInspectedSignModal(null);
     lastDbData.current = null;
     activeAuthUidRef.current = null;
     
     // Clear LocalStorage of all account-specific game data and user tokens
     const keysToRemove = [
-      'gold', 'gems', 'pirate_exp', 'pirate_port_destroyed', 'pirate_active_ad',
+      'gold', 'gems', 'pirate_exp', 'pirate_port_destroyed', 'pirate_active_ad', 'pirate_harbor_sign',
       'pirate_username', 'pirate_avatar', 'pirate_server', 'pirate_class',
       'pirate_crew_services', 'pirate_crew_inventory', 'pirate_shield_inventory',
       'pirate_bg_theme', 'pirate_profile_theme',
@@ -613,6 +617,40 @@ export default function App() {
   const [activeAd, setActiveAd] = useState<string | null>(() => {
     return localStorage.getItem('pirate_active_ad') || null;
   });
+  const getValidHarborSign = useCallback((raw: any): HarborSignData | null => {
+    if (!raw || typeof raw !== 'object') return null;
+    const msg = typeof raw.message === 'string' ? raw.message.trim() : '';
+    if (!msg) return null;
+    const createdMs = raw.createdAt ? new Date(raw.createdAt).getTime() : 0;
+    const expiresMs = raw.expiresAt
+      ? new Date(raw.expiresAt).getTime()
+      : (createdMs > 0 ? createdMs + 60 * 60 * 1000 : Date.now() + 60 * 60 * 1000);
+    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) return null;
+    return {
+      message: msg,
+      adKey: typeof raw.adKey === 'string' ? raw.adKey : undefined,
+      adTitle: typeof raw.adTitle === 'string' ? raw.adTitle : undefined,
+      attackerId: typeof raw.attackerId === 'string' ? raw.attackerId : '',
+      attackerName: typeof raw.attackerName === 'string' ? raw.attackerName : '',
+      createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+      expiresAt: typeof raw.expiresAt === 'string' ? raw.expiresAt : new Date(expiresMs).toISOString(),
+    };
+  }, []);
+  const [harborSign, setHarborSign] = useState<HarborSignData | null>(() => {
+    try {
+      const saved = localStorage.getItem('pirate_harbor_sign');
+      if (!saved) return null;
+      const parsed = JSON.parse(saved);
+      if (!parsed || typeof parsed.message !== 'string' || !parsed.message.trim()) return null;
+      const expMs = parsed.expiresAt ? new Date(parsed.expiresAt).getTime() : 0;
+      if (expMs && expMs <= Date.now()) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  });
+  const [visitedHarborSign, setVisitedHarborSign] = useState<HarborSignData | null>(null);
+  const [inspectedSignModal, setInspectedSignModal] = useState<HarborSignData | null>(null);
   const [userDocReadyUid, setUserDocReadyUid] = useState<string | null>(null);
   const [ownAttackEffect, setOwnAttackEffect] = useState<{
     type: 'ROCKET_SMALL' | 'ROCKET_MEDIUM' | 'ROCKET_LARGE' | 'ATOMIC_BOMB' | 'AD_BOMB';
@@ -1089,6 +1127,7 @@ export default function App() {
   const [rocketXpText, setRocketXpText] = useState<string>('XP +100');
   const [showSmokeExplosion, setShowSmokeExplosion] = useState<boolean>(false);
   const [showAdSelectorModal, setShowAdSelectorModal] = useState<boolean>(false);
+  const [adBombCustomSignText, setAdBombCustomSignText] = useState<string>('');
   const [showLegendaryRepairSparkles, setShowLegendaryRepairSparkles] = useState<boolean>(false);
 
   // --- Post-Detonation Custom Message Modal (إرسال رسالة للشخص الذي فجرت سفنه أو ميناءه) ---
@@ -2219,7 +2258,7 @@ export default function App() {
     showToast(message.replace('\n', ' - '), 'success');
   };
 
-  const handleLaunchAdBomb = async (selectedAdKey: string) => {
+  const handleLaunchAdBomb = async (selectedAdKey: string, customMessageArg?: string) => {
     if (!inspectedPlayer) return;
 
     const validation = validateAttackOrSteal();
@@ -2239,6 +2278,8 @@ export default function App() {
       showToast('لا يمكنك استهداف مينائك الخاص!', 'error');
       return;
     }
+
+    const trimmedCustom = (customMessageArg ?? adBombCustomSignText).trim();
 
     setSelectedVisitedShip(null);
     setShowWeaponSelector(false);
@@ -2286,6 +2327,18 @@ export default function App() {
     });
 
     const allDestroyed = updatedShips.length > 0 && updatedShips.every((s: any) => typeof s.heart === 'number' && s.heart <= 0);
+    const nowIso = new Date().toISOString();
+    const expiresAtIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const resolvedSignMsg = trimmedCustom || (allDestroyed ? 'تم تدمير سفينك' : (adTitle || 'تم تدمير سفينك'));
+    const nextHarborSign: HarborSignData = {
+      message: resolvedSignMsg,
+      adKey: selectedAdKey,
+      adTitle,
+      attackerId: auth.currentUser?.uid || currentUser?.uid || '',
+      attackerName: getEffectiveUsername() || username,
+      createdAt: nowIso,
+      expiresAt: expiresAtIso,
+    };
 
     const nowTime = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
     const newReport = {
@@ -2298,10 +2351,10 @@ export default function App() {
       isVictory: false,
       goldChange: 0,
       time: nowTime,
-      date: new Date().toISOString(),
+      date: nowIso,
       title: allDestroyed ? '🚨 رسالة التفجير: تم تدمير أسطولك ومينائك بالكامل!' : '📡 هجوم رسالة التفجير!',
       log: [
-        `📡 قام القبطان @${username} بإطلاق رسالة التفجير [${adTitle}] على مينائك ملحقاً ضرر ${flatDamage.toLocaleString()} من طاقة كل سفينة!`,
+        `📡 قام القبطان @${username} بإطلاق رسالة التفجير [${trimmedCustom || adTitle}] على مينائك ملحقاً ضرر ${flatDamage.toLocaleString()} من طاقة كل سفينة!`,
         allDestroyed ? `🔥 دُمرت جميع سفن أسطولك بالكامل ودُمر الميناء وأصبح محترقاً ومشتعلاً!` : `⚠️ أصيبت سفن أسطولك بأضرار جسيمة، توجه للصيانة والترميم فوراً.`,
         `⚠️ توجه فوراً إلى الميناء واضغط على [إعادة إعمار الميناء وترميم الأسطول].`
       ]
@@ -2313,6 +2366,8 @@ export default function App() {
         allDestroyed,
         adKey: selectedAdKey,
         adTitle,
+        customMessage: trimmedCustom,
+        expiresAt: expiresAtIso,
         targetName: targetSnapshot.username || '',
         targetEmail: targetSnapshot.email || '',
         newReport
@@ -2324,17 +2379,23 @@ export default function App() {
       playMediaBombExplosionSound();
 
       if (targetDocId) {
+        setVisitedHarborSign(nextHarborSign);
         setInspectedPlayer((prev: any) => prev && getTargetDefenderId(prev) === targetDocId
           ? {
               ...applyWeaponDamageToPlayerState(prev, flatDamage, undefined, undefined, true),
-              activeAd: selectedAdKey
+              activeAd: selectedAdKey,
+              harborSign: nextHarborSign
             }
           : prev
         );
 
         setRealPlayers(prev => prev.map(p => {
           if (getTargetDefenderId(p) === targetDocId || p.id === targetDocId || p.userId === targetDocId) {
-            return applyWeaponDamageToPlayerState(p, flatDamage, undefined, undefined, true);
+            return {
+              ...applyWeaponDamageToPlayerState(p, flatDamage, undefined, undefined, true),
+              activeAd: selectedAdKey,
+              harborSign: nextHarborSign
+            };
           }
           return p;
         }));
@@ -2352,20 +2413,24 @@ export default function App() {
       sendSecureChatMessage(
         'رسالة التفجير 📡',
         '📡',
-        `📡 رسالة التفجير! أطلق القبطان @${username} رسالة التفجير [${adTitle}] على أسطول القبطان @${targetSnapshot.username} وأنقص ${flatDamage.toLocaleString()} من طاقة السفن!`
+        `📡 رسالة التفجير! أطلق القبطان @${username} رسالة التفجير [${trimmedCustom || adTitle}] على أسطول القبطان @${targetSnapshot.username} وأنقص ${flatDamage.toLocaleString()} من طاقة السفن!`
       );
 
-      showToast(`💥 تم إطلاق رسالة التفجير وإنقاص ${flatDamage.toLocaleString()} من طاقة أسطول الخصم!`, "success");
-
-      setPostDetonationModal({
-        isOpen: true,
-        targetDocId: targetDocId || '',
-        targetPlayerName: resolveRealUsername(targetSnapshot?.username, extractEmailUsername(targetSnapshot?.email)) || '',
-        targetPlayerAvatar: targetSnapshot?.avatar || '⚓',
-        adTitle,
-        allDestroyed
-      });
-      setDetonationCustomMessage('');
+      if (trimmedCustom) {
+        showToast(`🪵 تم تفجير الميناء وتثبيت اللوحة "${trimmedCustom}" في ميناء الخصم!`, "success");
+        setAdBombCustomSignText('');
+      } else {
+        showToast(`💥 تم إطلاق رسالة التفجير وإنقاص ${flatDamage.toLocaleString()} من طاقة أسطول الخصم!`, "success");
+        setPostDetonationModal({
+          isOpen: true,
+          targetDocId: targetDocId || '',
+          targetPlayerName: resolveRealUsername(targetSnapshot?.username, extractEmailUsername(targetSnapshot?.email)) || '',
+          targetPlayerAvatar: targetSnapshot?.avatar || '⚓',
+          adTitle,
+          allDestroyed
+        });
+        setDetonationCustomMessage('');
+      }
     }, 2150);
   };
 
@@ -2377,14 +2442,39 @@ export default function App() {
     try {
       const { targetDocId, targetPlayerName, adTitle } = postDetonationModal;
       const myName = getEffectiveUsername();
+      const nowIso = new Date().toISOString();
+      const expiresAtIso = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
       await createHarborEvent(targetDocId, 'DETONATION_MESSAGE', {
         senderName: myName,
         senderAvatar: avatar || '📡',
         message: msgText,
         targetName: targetPlayerName,
-        adTitle
+        adTitle,
+        expiresAt: expiresAtIso
       });
+
+      const updatedSign: HarborSignData = {
+        message: msgText,
+        adTitle,
+        attackerId: auth.currentUser?.uid || currentUser?.uid || '',
+        attackerName: myName,
+        createdAt: nowIso,
+        expiresAt: expiresAtIso,
+      };
+      setVisitedHarborSign(updatedSign);
+      setInspectedPlayer((prev: any) =>
+        prev && getTargetDefenderId(prev) === targetDocId
+          ? { ...prev, harborSign: updatedSign }
+          : prev
+      );
+      setRealPlayers(prev =>
+        prev.map(p =>
+          getTargetDefenderId(p) === targetDocId || p.id === targetDocId || p.userId === targetDocId
+            ? { ...p, harborSign: updatedSign }
+            : p
+        )
+      );
 
       await sendSecureChatMessage(
         myName,
@@ -2392,7 +2482,7 @@ export default function App() {
         `📡 [رسالة تفجير موجهة إلى @${targetPlayerName}]: "${msgText}"`
       );
 
-      showToast(`✉️ تم إرسال رسالتك للقبطان @${targetPlayerName} بنجاح!`, 'success');
+      showToast(`🪵 تم تثبيت رسالتك "${msgText}" على اللوحة الخشبية في ميناء @${targetPlayerName}!`, 'success');
       setDetonationCustomMessage('');
       setPostDetonationModal(null);
     } catch (err: any) {
@@ -3572,7 +3662,7 @@ export default function App() {
     
     // JSON stringify comparison for structured objects/arrays, normalizing undefined/null to defaults
     const arrayKeys = ['ships', 'crew', 'quests', 'battleReports', 'attackLogs', 'supportGifts', 'friends', 'friendRequests'];
-    const objectKeys = ['fishInventory', 'weapons', 'crewServices', 'crewInventory', 'shieldInventory', 'settings', 'tribeSnapshot'];
+    const objectKeys = ['fishInventory', 'weapons', 'crewServices', 'crewInventory', 'shieldInventory', 'settings', 'tribeSnapshot', 'harborSign'];
     for (const key of arrayKeys) {
       const valA = Array.isArray(a[key]) ? a[key] : [];
       const valB = Array.isArray(b[key]) ? b[key] : [];
@@ -3621,6 +3711,7 @@ export default function App() {
       shieldInventory,
       portDestroyed,
       activeAd,
+      harborSign: getValidHarborSign(harborSign),
       friends,
       friendRequests,
       tribeId,
@@ -3852,6 +3943,18 @@ export default function App() {
     } else if (isInitial) {
       setActiveAd(null);
       try { localStorage.removeItem('pirate_active_ad'); } catch {}
+    }
+
+    if (data.harborSign !== undefined) {
+      const validSign = getValidHarborSign(data.harborSign);
+      setHarborSign(validSign);
+      try {
+        if (validSign) localStorage.setItem('pirate_harbor_sign', JSON.stringify(validSign));
+        else localStorage.removeItem('pirate_harbor_sign');
+      } catch {}
+    } else if (isInitial) {
+      setHarborSign(null);
+      try { localStorage.removeItem('pirate_harbor_sign'); } catch {}
     }
 
     if (data.bgTheme && ['classic', 'destroyed'].includes(data.bgTheme)) {
@@ -4164,6 +4267,7 @@ export default function App() {
             tribeName: '',
             portDestroyed: false,
             activeAd: null,
+            harborSign: null,
             bgTheme: 'classic',
             profileTheme: 'default',
             createdAt: nowIso,
@@ -4321,7 +4425,7 @@ export default function App() {
     username, avatar, server, pirateClass, gold, gems, exp, redGems,
     fishStorageLevel, shipTowerLevel, ships, crew, quests, battleReports,
     attackLogs, supportGifts, fishInventory, weapons, crewServices,
-    crewInventory, shieldInventory, portDestroyed, activeAd, friends, friendRequests,
+    crewInventory, shieldInventory, portDestroyed, activeAd, harborSign, friends, friendRequests,
     tribeId, tribeName, tribes, bgTheme, profileTheme,
     language, showDeathBanners, showAttackNotifications, showChestNotifications,
     showPopupAlerts, disableAnimatedBackground, powerSaver, showSoundTones,
@@ -4432,7 +4536,7 @@ export default function App() {
     username, avatar, server, pirateClass, gold, gems, exp, redGems,
     fishStorageLevel, shipTowerLevel, ships, crew, quests, battleReports,
     attackLogs, supportGifts, fishInventory, weapons, crewServices,
-    crewInventory, shieldInventory, portDestroyed, activeAd, friends, friendRequests,
+    crewInventory, shieldInventory, portDestroyed, activeAd, harborSign, friends, friendRequests,
     tribeId, tribeName, tribes, bgTheme, profileTheme,
     language, showDeathBanners, showAttackNotifications, showChestNotifications,
     showPopupAlerts, disableAnimatedBackground, powerSaver, showSoundTones,
@@ -4682,6 +4786,7 @@ export default function App() {
             fishStorageLevel: typeof data.fishStorageLevel === 'number' ? data.fishStorageLevel : 1,
             portDestroyed: !!data.portDestroyed,
             activeAd: data.activeAd || null,
+            harborSign: data.harborSign || null,
             crewServices: data.crewServices || {},
             pirateClass: data.pirateClass || 'صياد البحار',
             server: data.server || 'سيرفر الأسطورة 1',
@@ -4875,7 +4980,7 @@ export default function App() {
 
     const mountTime = Date.now() - 4000;
     const weaponLabelMap: Record<BombingWeaponType, string> = {
-      ATOMIC_BOMB: 'قنبلة ذرية',
+      ATOMIC_BOMB: 'قنبلة الموت الأسود',
       AD_BOMB: 'رسالة تفجير',
       ROCKET_LARGE: 'صاروخ كبير',
       ROCKET_MEDIUM: 'صاروخ متوسط',
@@ -4989,6 +5094,7 @@ export default function App() {
     gems,
     redGems,
     activeAd,
+    harborSign,
     portDestroyed,
     username,
     avatar,
@@ -5164,6 +5270,7 @@ export default function App() {
       let workingRedGems = typeof curState.redGems === 'number' ? curState.redGems : redGems;
       let workingPortDestroyed = Boolean(curState.portDestroyed);
       let workingActiveAd: string | null = curState.activeAd ?? null;
+      let workingHarborSign: HarborSignData | null = curState.harborSign ?? null;
 
       let shipsChanged = false;
       let reportsChanged = false;
@@ -5173,9 +5280,16 @@ export default function App() {
       let redGemsChanged = false;
       let portChanged = false;
       let adChanged = false;
+      let harborSignChanged = false;
       let processedListChanged = false;
 
-      for (const change of changes) {
+      const sortedChanges = [...changes].sort((a, b) => {
+        const tA = new Date(a?.doc?.data?.()?.createdAt || 0).getTime() || 0;
+        const tB = new Date(b?.doc?.data?.()?.createdAt || 0).getTime() || 0;
+        return tA - tB;
+      });
+
+      for (const change of sortedChanges) {
         if (change.type !== 'added' && change.type !== 'modified') continue;
 
         const evDoc = change.doc;
@@ -5330,6 +5444,27 @@ export default function App() {
             if (ev.type === 'AD_BOMB') {
               workingActiveAd = ev.payload?.adKey || 'luffy_king';
               adChanged = true;
+              const evCreatedIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : new Date().toISOString();
+              const evCreatedMs = new Date(evCreatedIso).getTime() || Date.now();
+              const expiresAtIso =
+                typeof ev.payload?.expiresAt === 'string' && ev.payload.expiresAt
+                  ? ev.payload.expiresAt
+                  : new Date(evCreatedMs + 60 * 60 * 1000).toISOString();
+              const signMessage =
+                (typeof ev.payload?.customMessage === 'string' && ev.payload.customMessage.trim()) ||
+                (isAllDestroyed ? 'تم تدمير سفينك' : (ev.payload?.adTitle || 'تم تدمير سفينك'));
+              if (new Date(expiresAtIso).getTime() > Date.now()) {
+                workingHarborSign = {
+                  message: signMessage,
+                  adKey: ev.payload?.adKey || 'luffy_king',
+                  adTitle: ev.payload?.adTitle || '',
+                  attackerId,
+                  attackerName,
+                  createdAt: evCreatedIso,
+                  expiresAt: expiresAtIso,
+                };
+                harborSignChanged = true;
+              }
             }
 
             playHarborAttackVisual({ type: ev.type, targetX: impactX, targetY: impactY, damage: dmg });
@@ -5493,7 +5628,27 @@ export default function App() {
           } else if (ev.type === 'DETONATION_MESSAGE') {
             const attackerId = ev.attackerId || '';
             const sender = resolveRealUsername(ev.attackerName, realPlayersRef.current.find(p => p.id === attackerId || p.userId === attackerId)?.username) || '';
-            const customMsg = ev.payload?.message || '';
+            const customMsg = (ev.payload?.message || '').trim();
+            if (customMsg) {
+              const evCreatedIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : new Date().toISOString();
+              const evCreatedMs = new Date(evCreatedIso).getTime() || Date.now();
+              const expiresAtIso =
+                typeof ev.payload?.expiresAt === 'string' && ev.payload.expiresAt
+                  ? ev.payload.expiresAt
+                  : new Date(evCreatedMs + 60 * 60 * 1000).toISOString();
+              if (new Date(expiresAtIso).getTime() > Date.now()) {
+                workingHarborSign = {
+                  message: customMsg,
+                  adTitle: ev.payload?.adTitle || workingHarborSign?.adTitle || '',
+                  adKey: workingHarborSign?.adKey,
+                  attackerId,
+                  attackerName: sender,
+                  createdAt: evCreatedIso,
+                  expiresAt: expiresAtIso,
+                };
+                harborSignChanged = true;
+              }
+            }
             setIncomingAttackAlert(prev => prev ? {
               ...prev,
               customMessage: customMsg,
@@ -5739,6 +5894,11 @@ export default function App() {
         dbPatch.activeAd = workingActiveAd;
         try { localStorage.setItem('pirate_active_ad', workingActiveAd); } catch {}
       }
+      if (harborSignChanged && workingHarborSign) {
+        setHarborSign(workingHarborSign);
+        dbPatch.harborSign = workingHarborSign;
+        try { localStorage.setItem('pirate_harbor_sign', JSON.stringify(workingHarborSign)); } catch {}
+      }
 
       latestUserStateRef.current = {
         ...latestUserStateRef.current,
@@ -5750,6 +5910,7 @@ export default function App() {
         gems: workingGems,
         redGems: workingRedGems,
         activeAd: workingActiveAd,
+        harborSign: workingHarborSign,
       };
 
       if (lastDbData.current) {
@@ -5763,6 +5924,7 @@ export default function App() {
           ...(gemsChanged ? { gems: workingGems } : {}),
           ...(redGemsChanged ? { redGems: workingRedGems } : {}),
           ...(adChanged && workingActiveAd ? { activeAd: workingActiveAd } : {}),
+          ...(harborSignChanged && workingHarborSign ? { harborSign: workingHarborSign } : {}),
         };
       }
 
@@ -5800,6 +5962,96 @@ export default function App() {
       unsubPending();
     };
   }, [isLoggedIn, currentUser, userDocReadyUid, myAliasKey, playHarborAttackVisual]);
+
+  // --- Live Wooden Signboard Listener for Visited Harbor (AD_BOMB & DETONATION_MESSAGE) ---
+  useEffect(() => {
+    if (!inspectedPlayerShipVisit || !inspectedPlayer) {
+      setVisitedHarborSign(null);
+      return;
+    }
+
+    const docSign = getValidHarborSign(inspectedPlayer.harborSign);
+    setVisitedHarborSign(docSign);
+
+    const targetDocId = getTargetDefenderId(inspectedPlayer);
+    if (!targetDocId || targetDocId.startsWith('rival_')) return;
+
+    const qVisitedSigns = query(
+      collection(db, 'harborEvents'),
+      where('defenderId', '==', targetDocId)
+    );
+
+    const unsubVisitedSigns = onSnapshot(
+      qVisitedSigns,
+      (snapshot) => {
+        const nowMs = Date.now();
+        let bestEventSign = null as HarborSignData | null;
+        let bestCreatedMs = 0;
+        let lastAdKey: string | undefined;
+        let lastAdTitle: string | undefined;
+
+        for (const docSnap of snapshot.docs) {
+          const ev = docSnap.data();
+          if (ev?.type !== 'AD_BOMB' && ev?.type !== 'DETONATION_MESSAGE') continue;
+
+          const createdIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : '';
+          const createdMs = createdIso ? new Date(createdIso).getTime() : 0;
+          if (!Number.isFinite(createdMs) || createdMs <= 0) continue;
+
+          const expiresIso =
+            typeof ev.payload?.expiresAt === 'string' && ev.payload.expiresAt
+              ? ev.payload.expiresAt
+              : new Date(createdMs + 60 * 60 * 1000).toISOString();
+          const expiresMs = new Date(expiresIso).getTime();
+          if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
+
+          let msg = '';
+          if (ev.type === 'DETONATION_MESSAGE') {
+            msg = typeof ev.payload?.message === 'string' ? ev.payload.message.trim() : '';
+          } else {
+            msg =
+              (typeof ev.payload?.customMessage === 'string' && ev.payload.customMessage.trim()) ||
+              (ev.payload?.allDestroyed ? 'تم تدمير سفينك' : (ev.payload?.adTitle || 'تم تدمير سفينك'));
+          }
+          if (!msg) continue;
+
+          const rankBoost = ev.type === 'DETONATION_MESSAGE' ? 500 : 0;
+          if (!bestEventSign || createdMs + rankBoost >= bestCreatedMs) {
+            bestCreatedMs = createdMs + rankBoost;
+            if (typeof ev.payload?.adKey === 'string' && ev.payload.adKey) {
+              lastAdKey = ev.payload.adKey;
+            }
+            if (typeof ev.payload?.adTitle === 'string' && ev.payload.adTitle) {
+              lastAdTitle = ev.payload.adTitle;
+            }
+            bestEventSign = {
+              message: msg,
+              adKey: lastAdKey,
+              adTitle: lastAdTitle,
+              attackerId: ev.attackerId || '',
+              attackerName: ev.attackerName || '',
+              createdAt: createdIso,
+              expiresAt: expiresIso,
+            };
+          }
+        }
+
+        const curDocSign = getValidHarborSign(inspectedPlayerRef.current?.harborSign);
+        if (bestEventSign && curDocSign) {
+          const docMs = new Date(curDocSign.createdAt).getTime() || 0;
+          const evMs = new Date(bestEventSign.createdAt).getTime() || 0;
+          setVisitedHarborSign(docMs > evMs + 1000 ? curDocSign : bestEventSign);
+        } else {
+          setVisitedHarborSign(bestEventSign || curDocSign || null);
+        }
+      },
+      (err) => {
+        console.warn('Visited harbor sign listener warning:', err?.message || err);
+      }
+    );
+
+    return () => unsubVisitedSigns();
+  }, [inspectedPlayerShipVisit, inspectedPlayer?.id, inspectedPlayer?.userId, getValidHarborSign]);
 
   // --- Replay queued incoming attack visuals as soon as defender returns to their own Harbor ---
   useEffect(() => {
@@ -10485,6 +10737,17 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Wooden Detonation Signboard next to Fish House on Own Harbor */}
+              {(() => {
+                const activeOwnSign = getValidHarborSign(harborSign);
+                return activeOwnSign ? (
+                  <HarborWoodenSign
+                    sign={activeOwnSign}
+                    onClick={() => setInspectedSignModal(activeOwnSign)}
+                  />
+                ) : null;
+              })()}
+
               <div 
                 className="building-hotspot" 
                 style={{ 
@@ -13940,6 +14203,18 @@ export default function App() {
               </div>
             </div>
 
+            {/* Wooden Detonation Signboard next to Fish House on Visited Harbor */}
+            {(() => {
+              const activeVisitedSign =
+                getValidHarborSign(visitedHarborSign) || getValidHarborSign(inspectedPlayer.harborSign);
+              return activeVisitedSign ? (
+                <HarborWoodenSign
+                  sign={activeVisitedSign}
+                  onClick={() => setInspectedSignModal(activeVisitedSign)}
+                />
+              ) : null;
+            })()}
+
             {/* 2. Ship House / Tower (بيت السفن) */}
             <div
               style={{
@@ -16005,6 +16280,7 @@ export default function App() {
                 {/* Quick Pirate Taunts */}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '14px' }}>
                   {[
+                    'تم تدمير سفينك',
                     '🏴‍☠️ بحذرك مرة واحدة وما بعيدها أبداً!',
                     '🔱 استسلم لقوة ملوك الأعماق!',
                     '🔥 هذا مصير من يقترب من مياهي الإقليمية!',
@@ -16137,12 +16413,61 @@ export default function App() {
                 color: '#fff',
                 textAlign: 'center'
               }}>
-                <h3 style={{ fontSize: '18px', fontWeight: '900', color: '#4ade80', marginBottom: '8px' }}>
-                  📺 اختر الفيديو الإعلاني للقنبلة الإعلانية:
+                <h3 style={{ fontSize: '18px', fontWeight: '900', color: '#4ade80', marginBottom: '6px' }}>
+                  📺 إطلاق رسالة التفجير على ميناء الخصم:
                 </h3>
-                <p style={{ fontSize: '12px', color: '#a1a1aa', marginBottom: '20px' }}>
-                  سيستمر الإعلان معروضاً على محيط المحيط الهادئ للخصم لمدة ساعة كاملة مع تشغيل التأثير الصوتي الملحمي!
+                <p style={{ fontSize: '12px', color: '#a1a1aa', marginBottom: '12px', lineHeight: '1.5' }}>
+                  اكتب الرسالة التي ستظهر على اللوحة الخشبية في ميناء الخصم لمدة ساعة كاملة، ثم اختر تأثير القنبلة!
                 </p>
+
+                {/* Optional Wooden Sign Message Input */}
+                <div style={{ marginBottom: '14px', textAlign: 'right' }}>
+                  <input
+                    type="text"
+                    value={adBombCustomSignText}
+                    onChange={(e) => setAdBombCustomSignText(e.target.value)}
+                    maxLength={80}
+                    placeholder="اكتب رسالتك هنا (مثال: تم تدمير سفينك)..."
+                    style={{
+                      width: '100%',
+                      background: '#09090b',
+                      border: '1.5px solid #ca8a04',
+                      borderRadius: '10px',
+                      color: '#fef3c7',
+                      padding: '10px 12px',
+                      fontSize: '14px',
+                      fontWeight: 'bold',
+                      outline: 'none',
+                      boxSizing: 'border-box',
+                      marginBottom: '8px',
+                    }}
+                  />
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {[
+                      'تم تدمير سفينك',
+                      '🔥 تم تدمير مينائك!',
+                      '🏴‍☠️ بحذرك مرة واحدة!',
+                    ].map((quickTxt) => (
+                      <button
+                        key={quickTxt}
+                        type="button"
+                        onClick={() => setAdBombCustomSignText(quickTxt)}
+                        style={{
+                          background: adBombCustomSignText === quickTxt ? 'rgba(202, 138, 4, 0.35)' : 'rgba(30, 41, 59, 0.85)',
+                          border: adBombCustomSignText === quickTxt ? '1px solid #facc15' : '1px solid #475569',
+                          borderRadius: '8px',
+                          padding: '4px 10px',
+                          fontSize: '11.5px',
+                          fontWeight: 'bold',
+                          color: '#fef08a',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {quickTxt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '18px' }}>
                   {/* 1. تنين الأعماق */}
@@ -18248,6 +18573,81 @@ export default function App() {
           onAcceptTribeInvite={handleAcceptTribeInvite}
           onDeclineTribeInvite={handleDeclineTribeInvite}
         />
+      )}
+
+      {/* Wooden Signboard Full Details Modal */}
+      {inspectedSignModal && (
+        <div
+          dir="rtl"
+          onClick={() => setInspectedSignModal(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 100025,
+            background: 'rgba(0, 0, 0, 0.72)',
+            backdropFilter: 'blur(3px)',
+            WebkitBackdropFilter: 'blur(3px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            fontFamily: 'Cairo, sans-serif',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 'min(480px, 92vw)',
+              borderRadius: '18px',
+              background: 'linear-gradient(180deg, #5f3414 0%, #3b1e0a 100%)',
+              border: '3px solid #eab308',
+              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.9), inset 0 0 18px rgba(251, 191, 36, 0.25)',
+              padding: '22px',
+              color: '#fef3c7',
+              textAlign: 'center',
+            }}
+          >
+            <div style={{ fontSize: '20px', fontWeight: 900, color: '#facc15', marginBottom: '12px' }}>
+              🪵 رسالة التفجير المثبتة في الميناء
+            </div>
+            <div
+              style={{
+                background: 'rgba(22, 10, 3, 0.65)',
+                border: '1.5px solid #ca8a04',
+                borderRadius: '12px',
+                padding: '16px',
+                fontSize: '22px',
+                fontWeight: 900,
+                color: '#fef3c7',
+                lineHeight: 1.5,
+                marginBottom: '14px',
+                wordBreak: 'break-word',
+              }}
+            >
+              "{inspectedSignModal.message}"
+            </div>
+            <div style={{ fontSize: '14px', color: '#fed7aa', fontWeight: 700, marginBottom: '16px' }}>
+              بواسطة القبطان: <span style={{ color: '#fde047' }}>@{inspectedSignModal.attackerName || 'مجهول'}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspectedSignModal(null)}
+              style={{
+                width: '100%',
+                background: 'linear-gradient(180deg, #ca8a04 0%, #a16207 100%)',
+                border: '1.5px solid #fef08a',
+                color: '#fff',
+                borderRadius: '10px',
+                padding: '10px 18px',
+                fontSize: '15px',
+                fontWeight: 900,
+                cursor: 'pointer',
+              }}
+            >
+              إغلاق ✖
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

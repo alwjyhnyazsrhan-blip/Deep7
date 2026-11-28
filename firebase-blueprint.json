@@ -66,6 +66,15 @@
           "type": "boolean",
           "description": "Whether all ships in the harbor are destroyed"
         },
+        "activeAd": {
+          "type": "string",
+          "description": "Active ad bomb theme key displayed on the player's harbor",
+          "maxLength": 64
+        },
+        "harborSign": {
+          "type": "object",
+          "description": "Active wooden signboard message pinned on the player's harbor after an AD_BOMB strike"
+        },
         "fulfilledPaymentIds": {
           "type": "array",
           "description": "Verified payment gateway references already credited to prevent replay"

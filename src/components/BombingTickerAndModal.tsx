@@ -34,7 +34,7 @@ const WEAPON_BADGE_STYLES: Record<
   { label: string; bg: string; border: string }
 > = {
   ATOMIC_BOMB: {
-    label: 'قنبلة ذرية',
+    label: 'قنبلة الموت الأسود',
     bg: 'linear-gradient(180deg, #3f3f46 0%, #18181b 100%)',
     border: '#eab308',
   },
@@ -289,7 +289,12 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
     }
   }, [latestPulseAt, isHidden]);
 
-  const latestEvent = events[0] || null;
+  const filteredEvents = useMemo(
+    () => events.filter((ev) => ev.weaponType === 'ATOMIC_BOMB' || ev.weaponType === 'AD_BOMB'),
+    [events]
+  );
+
+  const latestEvent = filteredEvents[0] || null;
 
   // Sync clock immediately when a new bombing pulse/event arrives
   useEffect(() => {
@@ -402,7 +407,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
               style={{
                 position: 'relative',
                 width: 'min(670px, 66vw)',
-                height: '58px',
+                height: '62px',
                 borderRadius: '9999px',
                 background:
                   'linear-gradient(180deg, rgba(64, 24, 34, 0.94) 0%, rgba(28, 10, 16, 0.96) 100%)',
@@ -465,7 +470,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                     key={latestEvent.id}
                     className="bomb-ticker-marquee"
                     style={{
-                      fontSize: '21px',
+                      fontSize: '24px',
                       fontWeight: '800',
                       color: '#fef3c7',
                     }}
@@ -490,7 +495,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                         color: '#ffffff',
                         padding: '2px 12px',
                         borderRadius: '9999px',
-                        fontSize: '18px',
+                        fontSize: '20px',
                         fontWeight: '900',
                       }}
                     >
@@ -500,7 +505,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                 ) : (
                   <span
                     style={{
-                      fontSize: '20px',
+                      fontSize: '23px',
                       fontWeight: '800',
                       color: '#fef3c7',
                       whiteSpace: 'nowrap',
@@ -694,8 +699,8 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'relative',
-              width: 'min(780px, 94vw)',
-              maxHeight: '78dvh',
+              width: 'min(860px, 95vw)',
+              maxHeight: 'min(1150px, 58dvh)',
               borderRadius: '20px',
               border: '3px solid #eab308',
               background:
@@ -821,7 +826,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                     <h2
                       style={{
                         margin: 0,
-                        fontSize: '36px',
+                        fontSize: '40px',
                         fontWeight: '900',
                         lineHeight: 1.15,
                         background:
@@ -850,7 +855,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                   >
                     <span
                       style={{
-                        fontSize: '21px',
+                        fontSize: '24px',
                         fontWeight: '900',
                         color: '#facc15',
                         textShadow: '0 2px 4px rgba(0,0,0,0.95)',
@@ -925,7 +930,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
               >
                 <div
                   style={{
-                    fontSize: '21px',
+                    fontSize: '24px',
                     fontWeight: '900',
                     color: '#fde047',
                     textShadow: '0 2px 4px rgba(0, 0, 0, 0.9)',
@@ -935,7 +940,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                 </div>
                 <div
                   style={{
-                    fontSize: '23px',
+                    fontSize: '26px',
                     fontWeight: '900',
                     color: '#ffffff',
                     textShadow: '0 2px 5px rgba(0, 0, 0, 0.95)',
@@ -965,7 +970,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                 <span
                   style={{
                     fontFamily: 'monospace',
-                    fontSize: '22px',
+                    fontSize: '26px',
                     fontWeight: '900',
                     letterSpacing: '1.5px',
                     color: '#ef4444',
@@ -1005,21 +1010,21 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                   touchAction: 'pan-y',
                 }}
               >
-                {events.length === 0 ? (
+                {filteredEvents.length === 0 ? (
                   <div
                     style={{
-                      padding: '48px 24px',
+                      padding: '44px 24px',
                       textAlign: 'center',
                       color: '#6b4c35',
-                      fontSize: '22px',
+                      fontSize: '25px',
                       fontWeight: '800',
                     }}
                   >
-                    <div style={{ fontSize: '42px', marginBottom: '8px' }}>⚓</div>
-                    لا توجد تفجيرات مسجلة في المحيط حتى الآن
+                    <div style={{ fontSize: '44px', marginBottom: '8px' }}>⚓</div>
+                    لا توجد تفجيرات بقنبلة الموت الأسود أو رسالة التفجير حتى الآن
                   </div>
                 ) : (
-                  events.map((ev, index) => {
+                  filteredEvents.map((ev, index) => {
                     const badge = WEAPON_BADGE_STYLES[ev.weaponType] || {
                       label: ev.weaponLabel,
                       bg: 'linear-gradient(180deg, #dc2626 0%, #991b1b 100%)',
@@ -1031,9 +1036,9 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                       <div
                         key={ev.id}
                         style={{
-                          padding: '10px 14px',
+                          padding: '12px 14px',
                           borderBottom:
-                            index === events.length - 1
+                            index === filteredEvents.length - 1
                               ? 'none'
                               : '1px solid #d9bf91',
                           display: 'flex',
@@ -1052,7 +1057,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                             flexShrink: 0,
                           }}
                         >
-                          <MissileBadgeIcon size={34} />
+                          <MissileBadgeIcon size={36} />
                           <span
                             style={{
                               display: 'inline-flex',
@@ -1061,15 +1066,15 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                               background: badge.bg,
                               border: `2px solid ${badge.border}`,
                               color: '#ffffff',
-                              padding: '4px 16px',
+                              padding: '5px 16px',
                               borderRadius: '9999px',
-                              fontSize: '19px',
+                              fontSize: '22px',
                               fontWeight: '900',
                               lineHeight: 1.25,
                               boxShadow:
                                 'inset 0 1px 1px rgba(255, 255, 255, 0.38), 0 2px 5px rgba(0, 0, 0, 0.35)',
                               whiteSpace: 'nowrap',
-                              minWidth: '120px',
+                              minWidth: '132px',
                             }}
                           >
                             {badge.label}
@@ -1082,7 +1087,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                             flex: 1,
                             minWidth: 0,
                             textAlign: 'center',
-                            fontSize: '22px',
+                            fontSize: '26px',
                             fontWeight: '900',
                             color: '#1e140a',
                             whiteSpace: 'nowrap',
@@ -1123,17 +1128,17 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
                         >
                           <span
                             style={{
-                              fontSize: '19px',
+                              fontSize: '22px',
                               fontWeight: '900',
                               color: '#1e140a',
                               whiteSpace: 'nowrap',
-                              minWidth: '64px',
+                              minWidth: '72px',
                               textAlign: 'center',
                             }}
                           >
                             {formatRelativeArabicTime(ev.createdAt, nowMs)}
                           </span>
-                          <YellowClockIcon size={28} />
+                          <YellowClockIcon size={30} />
                         </div>
                       </div>
                     );
@@ -1221,7 +1226,7 @@ export const BombingTickerAndModal: React.FC<BombingTickerAndModalProps> = ({
               {/* Center Banner Tagline */}
               <span
                 style={{
-                  fontSize: '22px',
+                  fontSize: '25px',
                   fontWeight: '900',
                   color: '#fde047',
                   textShadow: '0 2px 4px rgba(0, 0, 0, 0.9)',
