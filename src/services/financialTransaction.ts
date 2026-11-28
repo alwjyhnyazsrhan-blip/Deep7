@@ -14,7 +14,7 @@ export const isNetworkOnline = (): boolean => {
 };
 
 /**
- * Dispatches a global event and displays an alert when a financial operation is blocked due to offline status.
+ * Dispatches a global event when a financial operation is blocked due to offline status.
  */
 export const notifyOfflineBlocked = (actionDescription?: string): void => {
   const message = actionDescription 
@@ -26,8 +26,71 @@ export const notifyOfflineBlocked = (actionDescription?: string): void => {
       detail: { message, timestamp: Date.now() }
     }));
   }
-  alert(message);
 };
+
+// Per-UID serialized async queue so concurrent writes / transactions to users/{uid}
+// never collide on the same optimistic-concurrency base version.
+const userDocQueues = new Map<string, Promise<void>>();
+const userDocActiveCounts = new Map<string, number>();
+
+export const isUserDocBusy = (uid?: string | null): boolean => {
+  if (!uid) return false;
+  return (userDocActiveCounts.get(uid) || 0) > 0;
+};
+
+export const runSerializedUserDocOp = async <T>(
+  uid: string,
+  op: () => Promise<T>
+): Promise<T> => {
+  if (!uid) {
+    return op();
+  }
+
+  const prev = userDocQueues.get(uid) || Promise.resolve();
+  userDocActiveCounts.set(uid, (userDocActiveCounts.get(uid) || 0) + 1);
+
+  const run = prev.then(
+    () => op(),
+    () => op()
+  );
+
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  );
+  userDocQueues.set(uid, settled);
+
+  try {
+    return await run;
+  } finally {
+    const remaining = Math.max(0, (userDocActiveCounts.get(uid) || 1) - 1);
+    if (remaining === 0) {
+      userDocActiveCounts.delete(uid);
+      if (userDocQueues.get(uid) === settled) {
+        userDocQueues.delete(uid);
+      }
+    } else {
+      userDocActiveCounts.set(uid, remaining);
+    }
+  }
+};
+
+export const isVersionConflictError = (error: any): boolean => {
+  const code = String(error?.code || '').toLowerCase();
+  const msg = String(error?.message || error || '').toLowerCase();
+  return (
+    code === 'aborted' ||
+    code === 'failed-precondition' ||
+    msg.includes('stored version') ||
+    msg.includes('required base version') ||
+    msg.includes('does not match the required base version') ||
+    msg.includes('transaction lock') ||
+    msg.includes('contention')
+  );
+};
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
 export interface FinancialTransactionParams {
   /** Gold delta: negative to deduct (spend/buy/upgrade), positive to add (sell/reward) */
@@ -73,7 +136,7 @@ export interface FinancialTransactionResult {
 
 /**
  * Executes a financial transaction atomically using Firebase Firestore runTransaction
- * with strict online connection verification to prevent desync exploits.
+ * with per-UID serialization, version-conflict retry/backoff, and strict online checks.
  */
 export const executeFinancialTransaction = async (
   params: FinancialTransactionParams
@@ -90,111 +153,148 @@ export const executeFinancialTransaction = async (
 
   const user = auth.currentUser;
 
-  // 2. If user is authenticated in Firebase: Execute Atomic Firestore Transaction
+  // 2. If user is authenticated in Firebase: Execute Serialized Atomic Firestore Transaction
   if (user) {
     const userDocRef = doc(db, 'users', user.uid);
+    const MAX_CONFLICT_RETRIES = 6;
+
     try {
-      const result = await runTransaction(db, async (transaction) => {
-        const userDocSnap = await transaction.get(userDocRef);
+      const result = await runSerializedUserDocOp(user.uid, async () => {
+        let lastError: any = null;
 
-        if (!userDocSnap.exists()) {
-          throw new Error('لم يتم العثور على ملف المستخدم في قاعدة البيانات.');
-        }
+        for (let attempt = 1; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
+          try {
+            return await runTransaction(
+              db,
+              async (transaction) => {
+                const userDocSnap = await transaction.get(userDocRef);
 
-        const data = userDocSnap.data() || {};
+                if (!userDocSnap.exists()) {
+                  throw new Error('لم يتم العثور على ملف المستخدم في قاعدة البيانات.');
+                }
 
-        // Concurrent multi-device session check
-        const serverDeviceId = data.currentDeviceId;
-        const localDeviceId = getOrCreateDeviceId();
-        const serverSessionId = data.currentSessionId;
-        const localSessionId = getLocalSessionId();
-        const sessionStatus = data.sessionStatus;
+                const data = userDocSnap.data() || {};
 
-        if ((serverDeviceId && localDeviceId && serverDeviceId !== localDeviceId) || sessionStatus === 'EXPIRED') {
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('session-terminated-by-other-device', {
-              detail: {
-                message: 'تم تسجيل الدخول إلى هذا الحساب من جهاز أو متصفح آخر.',
-                device: data.lastLoginDevice || 'جهاز آخر',
-                lastLoginAt: data.lastLoginAt
-              }
-            }));
+                // Concurrent multi-device session check
+                const serverDeviceId = data.currentDeviceId;
+                const localDeviceId = getOrCreateDeviceId();
+                const sessionStatus = data.sessionStatus;
+
+                if ((serverDeviceId && localDeviceId && serverDeviceId !== localDeviceId) || sessionStatus === 'EXPIRED') {
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('session-terminated-by-other-device', {
+                      detail: {
+                        message: 'تم تسجيل الدخول إلى هذا الحساب من جهاز أو متصفح آخر.',
+                        device: data.lastLoginDevice || 'جهاز آخر',
+                        lastLoginAt: data.lastLoginAt
+                      }
+                    }));
+                  }
+                  throw new Error('SESSION_TERMINATED_BY_OTHER_DEVICE: تم تسجيل الدخول إلى حسابك من جهاز آخر. تم إنهاء جلستك الحالية ومنع هذه العملية.');
+                }
+
+                const currentGold = typeof data.gold === 'number' ? data.gold : 0;
+                const currentGems = typeof data.gems === 'number' ? data.gems : 0;
+                const currentRedGems = typeof data.redGems === 'number' ? data.redGems : 0;
+
+                const goldDelta = Math.round(params.goldDelta || 0);
+                const gemsDelta = Math.round(params.gemsDelta || 0);
+                const redGemsDelta = Math.round(params.redGemsDelta || 0);
+
+                // Enforce balance sufficiency on the server side
+                if (goldDelta < 0 && currentGold < Math.abs(goldDelta)) {
+                  throw new Error(`⚠️ الذهب غير كافٍ لإتمام هذه العملية! الرصيد الفعلي المتوفر: ${currentGold.toLocaleString('en-US')} 🪙 ذهب.`);
+                }
+
+                if (gemsDelta < 0 && currentGems < Math.abs(gemsDelta)) {
+                  throw new Error(`⚠️ الجواهر غير كافية لإتمام هذه العملية! الرصيد الفعلي المتوفر: ${currentGems.toLocaleString('en-US')} 💎 جوهرة.`);
+                }
+
+                const calculatedGold = Math.max(0, currentGold + goldDelta);
+                const calculatedGems = Math.max(0, currentGems + gemsDelta);
+                const calculatedRedGems = Math.max(0, currentRedGems + redGemsDelta);
+
+                const committedFields: Record<string, any> = {
+                  gold: calculatedGold,
+                  gems: calculatedGems,
+                  redGems: calculatedRedGems,
+                };
+
+                if (params.ships !== undefined) {
+                  committedFields.ships = params.ships;
+                }
+
+                if (params.fishInventory !== undefined) {
+                  committedFields.fishInventory = params.fishInventory;
+                }
+
+                if (typeof params.shipTowerLevel === 'number') {
+                  committedFields.shipTowerLevel = params.shipTowerLevel;
+                }
+
+                if (typeof params.fishStorageLevel === 'number') {
+                  committedFields.fishStorageLevel = params.fishStorageLevel;
+                }
+
+                if (params.weapons !== undefined) {
+                  committedFields.weapons = params.weapons;
+                }
+
+                if (params.crew !== undefined) {
+                  committedFields.crew = params.crew;
+                }
+
+                if (params.crewServices !== undefined) {
+                  committedFields.crewServices = params.crewServices;
+                }
+
+                if (params.crewInventory !== undefined) {
+                  committedFields.crewInventory = params.crewInventory;
+                }
+
+                if (params.shieldInventory !== undefined) {
+                  committedFields.shieldInventory = params.shieldInventory;
+                }
+
+                const updatePayload: Record<string, any> = {
+                  ...committedFields,
+                  updatedAt: new Date().toISOString()
+                };
+
+                // Atomic commit to Firestore
+                transaction.update(userDocRef, updatePayload);
+
+                return {
+                  newGold: calculatedGold,
+                  newGems: calculatedGems,
+                  committedFields
+                };
+              },
+              { maxAttempts: 10 }
+            );
+          } catch (attemptErr: any) {
+            lastError = attemptErr;
+            if (isVersionConflictError(attemptErr) && attempt < MAX_CONFLICT_RETRIES) {
+              const backoffMs = 140 * attempt + Math.floor(Math.random() * 140);
+              await sleep(backoffMs);
+              continue;
+            }
+            throw attemptErr;
           }
-          throw new Error('SESSION_TERMINATED_BY_OTHER_DEVICE: تم تسجيل الدخول إلى حسابك من جهاز آخر. تم إنهاء جلستك الحالية ومنع هذه العملية.');
         }
 
-        const currentGold = typeof data.gold === 'number' ? data.gold : 0;
-        const currentGems = typeof data.gems === 'number' ? data.gems : 0;
-        const currentRedGems = typeof data.redGems === 'number' ? data.redGems : 0;
-
-        const goldDelta = Math.round(params.goldDelta || 0);
-        const gemsDelta = Math.round(params.gemsDelta || 0);
-        const redGemsDelta = Math.round(params.redGemsDelta || 0);
-
-        // Enforce balance sufficiency on the server side
-        if (goldDelta < 0 && currentGold < Math.abs(goldDelta)) {
-          throw new Error(`⚠️ الذهب غير كافٍ لإتمام هذه العملية! الرصيد الفعلي المتوفر: ${currentGold.toLocaleString('en-US')} 🪙 ذهب.`);
-        }
-
-        if (gemsDelta < 0 && currentGems < Math.abs(gemsDelta)) {
-          throw new Error(`⚠️ الجواهر غير كافية لإتمام هذه العملية! الرصيد الفعلي المتوفر: ${currentGems.toLocaleString('en-US')} 💎 جوهرة.`);
-        }
-
-        const calculatedGold = Math.max(0, currentGold + goldDelta);
-        const calculatedGems = Math.max(0, currentGems + gemsDelta);
-        const calculatedRedGems = Math.max(0, currentRedGems + redGemsDelta);
-
-        const updatePayload: Record<string, any> = {
-          gold: calculatedGold,
-          gems: calculatedGems,
-          redGems: calculatedRedGems,
-          updatedAt: new Date().toISOString()
-        };
-
-        if (params.ships !== undefined) {
-          updatePayload.ships = params.ships;
-        }
-
-        if (params.fishInventory !== undefined) {
-          updatePayload.fishInventory = params.fishInventory;
-        }
-
-        if (typeof params.shipTowerLevel === 'number') {
-          updatePayload.shipTowerLevel = params.shipTowerLevel;
-        }
-
-        if (typeof params.fishStorageLevel === 'number') {
-          updatePayload.fishStorageLevel = params.fishStorageLevel;
-        }
-
-        if (params.weapons !== undefined) {
-          updatePayload.weapons = params.weapons;
-        }
-
-        if (params.crew !== undefined) {
-          updatePayload.crew = params.crew;
-        }
-
-        if (params.crewServices !== undefined) {
-          updatePayload.crewServices = params.crewServices;
-        }
-
-        if (params.crewInventory !== undefined) {
-          updatePayload.crewInventory = params.crewInventory;
-        }
-
-        if (params.shieldInventory !== undefined) {
-          updatePayload.shieldInventory = params.shieldInventory;
-        }
-
-        // Atomic commit to Firestore
-        transaction.update(userDocRef, updatePayload);
-
-        return {
-          newGold: calculatedGold,
-          newGems: calculatedGems
-        };
+        throw lastError || new Error('تعذر إتمام المعاملة بعد عدة محاولات.');
       });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('financial-transaction-committed', {
+          detail: {
+            uid: user.uid,
+            patch: result.committedFields,
+            timestamp: Date.now()
+          }
+        }));
+      }
 
       return {
         success: true,
@@ -202,8 +302,6 @@ export const executeFinancialTransaction = async (
         newGems: result.newGems
       };
     } catch (error: any) {
-      console.error('Financial transaction failed:', error);
-
       // Check for offline / network errors during execution
       const errMsg = error?.message || String(error);
       const isNetworkErr = 
@@ -221,15 +319,37 @@ export const executeFinancialTransaction = async (
         };
       }
 
+      const isConflictErr = isVersionConflictError(error);
+      if (isConflictErr) {
+        console.warn('Financial transaction conflict after retries:', errMsg);
+      } else {
+        console.error('Financial transaction failed:', error);
+      }
+
       // Handle standard Firestore error tracking if needed
       try {
         handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
       } catch (e) {}
 
-      alert(errMsg.startsWith('⚠️') ? errMsg : `❌ حدث خطأ أثناء إتمام المعاملة: ${errMsg}`);
+      const userFacingMsg = isConflictErr
+        ? '⚠️ حدث تزامن مزدوج مع السحابة أثناء حفظ العملية، يرجى المحاولة مرة أخرى.'
+        : errMsg.startsWith('⚠️')
+          ? errMsg
+          : `❌ تعذر إتمام العملية: ${errMsg}`;
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('financial-transaction-error', {
+          detail: {
+            message: userFacingMsg,
+            reason: params.reason,
+            timestamp: Date.now()
+          }
+        }));
+      }
+
       return {
         success: false,
-        error: errMsg
+        error: userFacingMsg
       };
     }
   }

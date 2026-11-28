@@ -55,7 +55,13 @@ import ProfileAvatarModal, { isImageAvatarValue } from './components/ProfileAvat
 import destroyedPortImg from './assets/images/destroyed_port_1784900250438.jpg';
 
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { executeFinancialTransaction, isNetworkOnline, notifyOfflineBlocked } from './services/financialTransaction';
+import {
+  executeFinancialTransaction,
+  isNetworkOnline,
+  notifyOfflineBlocked,
+  runSerializedUserDocOp,
+  isVersionConflictError,
+} from './services/financialTransaction';
 import { 
   getLocalSessionId, 
   setLocalSessionId, 
@@ -2769,7 +2775,7 @@ export default function App() {
           hook: s.hook || spec.hook,
           cargo: s.cargo || getShipCapacity(shipLevel),
           heart: s.heart !== undefined ? s.heart : spec.heart,
-          durationStr: (shipLevel >= 1 && shipLevel <= 30) ? spec.durationStr : (s.durationStr || spec.durationStr),
+          durationStr: ((shipLevel >= 1 && shipLevel <= 30) || (shipLevel >= 32 && shipLevel <= 37)) ? spec.durationStr : (s.durationStr || spec.durationStr),
           power: s.power || spec.power,
           armor: s.armor || spec.armor,
           fishTypes: ((shipLevel >= 1 && shipLevel <= 30) || (shipLevel >= 32 && shipLevel <= 37)) ? spec.fishTypes : (s.fishTypes || spec.fishTypes),
@@ -3064,6 +3070,37 @@ export default function App() {
       settingsToastTimerRef.current = null;
     }, 4000);
   }, []);
+
+  useEffect(() => {
+    const handleFinancialCommitted = (e: any) => {
+      const uid = e?.detail?.uid;
+      const patch = e?.detail?.patch;
+      if (!uid || !patch || auth.currentUser?.uid !== uid || !lastDbData.current) return;
+
+      const normalizedPatch: Record<string, any> = { ...patch };
+      if (Array.isArray(normalizedPatch.ships)) {
+        normalizedPatch.ships = normalizedPatch.ships.map((s: any) => ({ ...s, moving: false }));
+      }
+      lastDbData.current = {
+        ...lastDbData.current,
+        ...normalizedPatch,
+      };
+    };
+
+    const handleFinancialError = (e: any) => {
+      const msg = e?.detail?.message;
+      if (msg) {
+        showToast(msg, 'error');
+      }
+    };
+
+    window.addEventListener('financial-transaction-committed', handleFinancialCommitted);
+    window.addEventListener('financial-transaction-error', handleFinancialError);
+    return () => {
+      window.removeEventListener('financial-transaction-committed', handleFinancialCommitted);
+      window.removeEventListener('financial-transaction-error', handleFinancialError);
+    };
+  }, [showToast]);
 
   const handleSendPasswordReset = async () => {
     const email = auth.currentUser?.email || 'neyazyyyyy@gmail.com';
@@ -4355,25 +4392,36 @@ export default function App() {
 
     const saveData = async () => {
       if (isDeletingAccount.current || !isLoadedFromFirebase.current || !auth.currentUser || isSessionTerminated.current) return;
+      const activeUid = auth.currentUser.uid;
       try {
-        const userDocRef = doc(db, 'users', user.uid);
-        await setDoc(userDocRef, {
-          userId: user.uid,
-          ...currentData,
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-        lastDbData.current = currentData;
+        await runSerializedUserDocOp(activeUid, async () => {
+          if (isDeletingAccount.current || !isLoadedFromFirebase.current || auth.currentUser?.uid !== activeUid || isSessionTerminated.current) return;
+          if (lastDbData.current && areFieldsEqual(lastDbData.current, currentData)) {
+            return;
+          }
+          const userDocRef = doc(db, 'users', activeUid);
+          await setDoc(userDocRef, {
+            userId: activeUid,
+            ...currentData,
+            updatedAt: new Date().toISOString()
+          }, { merge: true });
+          lastDbData.current = currentData;
+        });
       } catch (error) {
+        if (isVersionConflictError(error)) {
+          console.warn("Auto-save skipped due to concurrent update:", error);
+          return;
+        }
         console.error("Error saving user profile to Firestore:", error);
         try {
-          handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+          handleFirestoreError(error, OperationType.WRITE, `users/${activeUid}`);
         } catch (e) {}
       }
     };
 
     saveTimeoutRef.current = setTimeout(() => {
       saveData();
-    }, 1000);
+    }, 1200);
 
     return () => {
       if (saveTimeoutRef.current) {
@@ -4787,6 +4835,16 @@ export default function App() {
       snapshot.docChanges().forEach((change) => {
         if (change.type === 'added') {
           const data = change.doc.data() as GlobalNotification;
+          const title = String(data?.title || '');
+          const message = String(data?.message || '');
+          const isBuildingUpgradeNotif =
+            title.includes('توسعة ميناء الصيد') ||
+            title.includes('ترقية صرح الأسطول') ||
+            message.includes('بترقية بيت السمك') ||
+            message.includes('بترقية برج السفن') ||
+            message.includes('بترقية بيت السفن');
+          if (isBuildingUpgradeNotif) return;
+
           const createdAtTime = new Date(data.createdAt).getTime();
           if (createdAtTime >= mountTime) {
             queueNotification({
@@ -4916,30 +4974,12 @@ export default function App() {
   }, [playerLevel, username]);
 
   useEffect(() => {
-    if (fishStorageLevel > prevFishStorage.current && prevFishStorage.current > 0) {
-      sendGlobalNotification(
-        'MILESTONE',
-        '🐟 توسعة ميناء الصيد!',
-        `قام القبطان @${username} بترقية بيت السمك إلى المستوى ${fishStorageLevel}!`,
-        undefined,
-        '🏛️'
-      );
-    }
     prevFishStorage.current = fishStorageLevel;
-  }, [fishStorageLevel, username]);
+  }, [fishStorageLevel]);
 
   useEffect(() => {
-    if (shipTowerLevel > prevShipTowerLevel.current && prevShipTowerLevel.current > 0) {
-      sendGlobalNotification(
-        'MILESTONE',
-        '🏰 ترقية صرح الأسطول!',
-        `قام القبطان @${username} بترقية برج السفن إلى المستوى ${shipTowerLevel}!`,
-        undefined,
-        '⚓'
-      );
-    }
     prevShipTowerLevel.current = shipTowerLevel;
-  }, [shipTowerLevel, username]);
+  }, [shipTowerLevel]);
 
   latestUserStateRef.current = {
     battleReports,
@@ -5547,12 +5587,14 @@ export default function App() {
                     : [approvedTribeSnap, ...prev];
                 });
               }
-              updateDoc(doc(db, 'users', currentUser.uid), {
-                tribeId: approvedTribeId,
-                tribeName: approvedTribeName,
-                ...(approvedTribeSnap ? { tribeSnapshot: approvedTribeSnap } : {}),
-                updatedAt: new Date().toISOString()
-              }).catch(() => {});
+              runSerializedUserDocOp(currentUser.uid, () =>
+                updateDoc(doc(db, 'users', currentUser.uid), {
+                  tribeId: approvedTribeId,
+                  tribeName: approvedTribeName,
+                  ...(approvedTribeSnap ? { tribeSnapshot: approvedTribeSnap } : {}),
+                  updatedAt: new Date().toISOString()
+                })
+              ).catch(() => {});
             }
             queueNotification({
               id: 'tja_' + evId,
@@ -5601,10 +5643,12 @@ export default function App() {
                       : [updatedT, ...stored];
                     localStorage.setItem('pirate_local_tribes', JSON.stringify(nextStored));
                   } catch {}
-                  updateDoc(doc(db, 'users', currentUser.uid), {
-                    tribeSnapshot: updatedT,
-                    updatedAt: new Date().toISOString(),
-                  }).catch(() => {});
+                  runSerializedUserDocOp(currentUser.uid, () =>
+                    updateDoc(doc(db, 'users', currentUser.uid), {
+                      tribeSnapshot: updatedT,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  ).catch(() => {});
                   updateDoc(doc(db, 'tribes', updatedT.id), {
                     members: nextMembers,
                     membersCount: nextMembers.length,
@@ -5722,7 +5766,11 @@ export default function App() {
         };
       }
 
-      updateDoc(userDocRef, dbPatch).catch(console.error);
+      runSerializedUserDocOp(currentUser.uid, () =>
+        updateDoc(userDocRef, dbPatch)
+      ).catch((err) => {
+        if (!isVersionConflictError(err)) console.error(err);
+      });
     };
 
     // 1. Primary listener targeting active authenticated UID
@@ -5811,7 +5859,9 @@ export default function App() {
           friendsRef.current = updated;
           setFriends(prev => (prev.includes(newFriendId) ? prev : Array.from(new Set([...prev, newFriendId]))));
           try {
-            await updateDoc(doc(db, 'users', currentUser.uid), { friends: updated });
+            await runSerializedUserDocOp(currentUser.uid, () =>
+              updateDoc(doc(db, 'users', currentUser.uid), { friends: updated })
+            );
           } catch (e) {
             console.warn("Could not update accepted friends locally:", e);
           }
@@ -7066,17 +7116,30 @@ export default function App() {
     localStorage.setItem('pirate_ships', JSON.stringify(updatedShips));
     localStorage.setItem('pirate_crew_services', JSON.stringify(updatedCrewServices));
 
-    // Persist immediately to Firestore
+    // Persist immediately to Firestore via serialized queue
     if (auth.currentUser && db) {
-      const userRef = doc(db, 'users', auth.currentUser.uid);
-      updateDoc(userRef, {
-        ships: updatedShips,
-        crewServices: updatedCrewServices,
-        gold: newGold,
-        gems: newGems,
-        portDestroyed: stillAllDestroyed,
-        updatedAt: new Date().toISOString()
-      }).catch(console.error);
+      const uid = auth.currentUser.uid;
+      const userRef = doc(db, 'users', uid);
+      if (lastDbData.current) {
+        lastDbData.current = {
+          ...lastDbData.current,
+          ships: updatedShips.map((s: any) => ({ ...s, moving: false })),
+          crewServices: updatedCrewServices,
+          gold: newGold,
+          gems: newGems,
+          portDestroyed: stillAllDestroyed,
+        };
+      }
+      runSerializedUserDocOp(uid, () =>
+        updateDoc(userRef, {
+          ships: updatedShips,
+          crewServices: updatedCrewServices,
+          gold: newGold,
+          gems: newGems,
+          portDestroyed: stillAllDestroyed,
+          updatedAt: new Date().toISOString()
+        })
+      ).catch(console.error);
     }
 
     if (repairModalShip && repairModalShip.id === targetShipId) {
@@ -7964,12 +8027,14 @@ export default function App() {
       setTribeName(baseTribeData.name);
 
       const userDocRef = doc(db, 'users', currentUser.uid);
-      await setDoc(userDocRef, {
-        tribeId: resolvedId,
-        tribeName: baseTribeData.name,
-        tribeSnapshot: tribeObj,
-        updatedAt: nowIso
-      }, { merge: true });
+      await runSerializedUserDocOp(currentUser.uid, () =>
+        setDoc(userDocRef, {
+          tribeId: resolvedId,
+          tribeName: baseTribeData.name,
+          tribeSnapshot: tribeObj,
+          updatedAt: nowIso
+        }, { merge: true })
+      );
 
       sendSecureChatMessage(
         'إشعار التحالفات 🛡️',
@@ -8010,12 +8075,14 @@ export default function App() {
           members: updatedMembers,
           membersCount: Math.max(0, updatedMembers.length)
         }).catch(() => {});
-        await setDoc(userDocRef, {
-          tribeId: '',
-          tribeName: '',
-          tribeSnapshot: null,
-          updatedAt: nowIso
-        }, { merge: true });
+        await runSerializedUserDocOp(currentUser.uid, () =>
+          setDoc(userDocRef, {
+            tribeId: '',
+            tribeName: '',
+            tribeSnapshot: null,
+            updatedAt: nowIso
+          }, { merge: true })
+        );
         setTribes(prev => prev.map(t => t.id === targetTribe.id ? updatedTribe : t));
         setTribeId('');
         setTribeName('');
@@ -8092,12 +8159,14 @@ export default function App() {
           members: updatedMembers,
           membersCount: updatedMembers.length
         }).catch(() => {});
-        await setDoc(userDocRef, {
-          tribeId: targetTribe.id,
-          tribeName: targetTribe.name,
-          tribeSnapshot: updatedTribe,
-          updatedAt: nowIso
-        }, { merge: true });
+        await runSerializedUserDocOp(currentUser.uid, () =>
+          setDoc(userDocRef, {
+            tribeId: targetTribe.id,
+            tribeName: targetTribe.name,
+            tribeSnapshot: updatedTribe,
+            updatedAt: nowIso
+          }, { merge: true })
+        );
         setTribes(prev => prev.map(t => t.id === targetTribe.id ? updatedTribe : t));
         setTribeId(targetTribe.id);
         setTribeName(targetTribe.name);
@@ -8174,10 +8243,12 @@ export default function App() {
         localStorage.setItem('pirate_local_tribes', JSON.stringify(updatedStored));
       } catch {}
 
-      updateDoc(doc(db, 'users', currentUser.uid), {
-        tribeSnapshot: updatedTribe,
-        updatedAt: nowIso,
-      }).catch(() => {});
+      runSerializedUserDocOp(currentUser.uid, () =>
+        updateDoc(doc(db, 'users', currentUser.uid), {
+          tribeSnapshot: updatedTribe,
+          updatedAt: nowIso,
+        })
+      ).catch(() => {});
 
       updateDoc(doc(db, 'tribes', updatedTribe.id), {
         members: updatedMembers,
@@ -8650,9 +8721,11 @@ export default function App() {
 
     try {
       setGold(prev => Math.max(0, prev - 500));
-      await updateDoc(doc(db, 'users', currentUser.uid), {
-        gold: Math.max(0, gold - 500)
-      });
+      await runSerializedUserDocOp(currentUser.uid, () =>
+        updateDoc(doc(db, 'users', currentUser.uid), {
+          gold: Math.max(0, gold - 500)
+        })
+      );
 
       // Secure collection-based dispatch to /harborEvents
       await createHarborEvent(friendId, 'GIFT', {
@@ -10213,7 +10286,7 @@ export default function App() {
             if (portDestroyed || bgTheme === 'destroyed') {
               return { 
                 ...shakeStyle,
-                backgroundImage: `url('/backgrounds/destroyed_port.webp')`,
+                backgroundImage: `url('${destroyedPortImg}')`,
                 backgroundSize: '100% 100%',
                 backgroundPosition: 'center',
                 backgroundRepeat: 'no-repeat'
@@ -12765,9 +12838,11 @@ export default function App() {
                           gold: (donationTargetPlayer.gold || 0) + donationAmount
                         });
 
-                        await updateDoc(senderRef, {
-                          gold: gold - donationAmount
-                        });
+                        await runSerializedUserDocOp(auth.currentUser!.uid, () =>
+                          updateDoc(senderRef, {
+                            gold: gold - donationAmount
+                          })
+                        );
 
                         setGold(prev => prev - donationAmount);
                         showToast(`🪙 تم إرسال ${donationAmount.toLocaleString()} ذهب بنجاح إلى القبطان @${donationTargetPlayer.username}!`, 'success');
@@ -13749,7 +13824,7 @@ export default function App() {
                 width: '100%',
                 height: '100%',
                 backgroundImage: inspectedPlayer.portDestroyed 
-                  ? "url('/backgrounds/destroyed_port.webp')" 
+                  ? `url('${destroyedPortImg}')` 
                   : "url('/backgrounds/harbor_main.webp')",
                 backgroundSize: '100% 100%',
                 backgroundPosition: 'center bottom',
@@ -13809,18 +13884,20 @@ export default function App() {
             >
               <div style={{
                 marginBottom: '6px',
-                background: 'rgba(0,0,0,0.85)',
+                background: inspectedPlayer.portDestroyed ? 'rgba(50, 10, 10, 0.95)' : 'rgba(0,0,0,0.85)',
                 padding: '4px 10px',
                 borderRadius: '12px',
-                border: '1px solid #38bdf8',
+                border: inspectedPlayer.portDestroyed ? '1.5px solid #ef4444' : '1px solid #38bdf8',
                 whiteSpace: 'nowrap',
-                boxShadow: '0 4px 10px rgba(0,0,0,0.5)',
+                boxShadow: inspectedPlayer.portDestroyed ? '0 4px 14px rgba(239, 68, 68, 0.7)' : '0 4px 10px rgba(0,0,0,0.5)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px'
               }}>
-                <span style={{ fontSize: '11px', fontWeight: '900', color: '#38bdf8', fontFamily: 'Cairo, sans-serif' }}>
-                  🐟 بيت السمك (مستوى {inspectedPlayer.fishStorageLevel || 1})
+                <span style={{ fontSize: '11px', fontWeight: '900', color: inspectedPlayer.portDestroyed ? '#fca5a5' : '#38bdf8', fontFamily: 'Cairo, sans-serif' }}>
+                  {inspectedPlayer.portDestroyed
+                    ? `🔥 بيت السمك (محترق ومدمر)`
+                    : `🐟 بيت السمك (مستوى ${inspectedPlayer.fishStorageLevel || 1})`}
                 </span>
               </div>
 
@@ -13829,7 +13906,7 @@ export default function App() {
                 height: '160px',
                 position: 'relative',
                 filter: inspectedPlayer.portDestroyed 
-                  ? 'grayscale(0.8) brightness(0.3) drop-shadow(0 0 10px rgba(239,68,68,0.7))'
+                  ? 'grayscale(0.9) brightness(0.24) contrast(1.5) sepia(0.8) hue-rotate(-20deg) drop-shadow(0 0 14px rgba(239,68,68,0.85))'
                   : 'drop-shadow(0 14px 22px rgba(0,0,0,0.65))',
                 transition: 'transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)',
                 display: 'flex',
@@ -13852,6 +13929,14 @@ export default function App() {
                     (e.target as HTMLImageElement).src = "https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/FISH/refs/heads/main/level-01.png";
                   }}
                 />
+
+                {inspectedPlayer.portDestroyed && (
+                  <div style={{ position: 'absolute', inset: 0, zIndex: 12, pointerEvents: 'none' }}>
+                    <span style={{ position: 'absolute', top: '-12px', left: '20%', fontSize: '26px', animation: 'bounce 0.7s infinite alternate' }}>🔥</span>
+                    <span style={{ position: 'absolute', top: '12px', left: '58%', fontSize: '22px', animation: 'pulse 0.6s infinite alternate' }}>🔥</span>
+                    <span style={{ position: 'absolute', top: '-28px', left: '40%', fontSize: '26px', opacity: 0.85, animation: 'pulse 1.8s infinite' }}>💨</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -13885,15 +13970,17 @@ export default function App() {
             >
               <div style={{
                 marginBottom: '6px',
-                background: 'rgba(0,0,0,0.85)',
+                background: inspectedPlayer.portDestroyed ? 'rgba(50, 10, 10, 0.95)' : 'rgba(0,0,0,0.85)',
                 padding: '4px 10px',
                 borderRadius: '12px',
-                border: '1px solid #ca8a04',
+                border: inspectedPlayer.portDestroyed ? '1.5px solid #ef4444' : '1px solid #ca8a04',
                 whiteSpace: 'nowrap',
-                boxShadow: '0 4px 10px rgba(0,0,0,0.5)'
+                boxShadow: inspectedPlayer.portDestroyed ? '0 4px 14px rgba(239, 68, 68, 0.7)' : '0 4px 10px rgba(0,0,0,0.5)'
               }}>
-                <span style={{ fontSize: '11px', fontWeight: '900', color: '#facc15', fontFamily: 'Cairo, sans-serif' }}>
-                  ⚓ بيت السفن (مستوى {inspectedPlayer.shipTowerLevel || 1})
+                <span style={{ fontSize: '11px', fontWeight: '900', color: inspectedPlayer.portDestroyed ? '#fca5a5' : '#facc15', fontFamily: 'Cairo, sans-serif' }}>
+                  {inspectedPlayer.portDestroyed
+                    ? `🔥 بيت السفن (محترق ومدمر)`
+                    : `⚓ بيت السفن (مستوى ${inspectedPlayer.shipTowerLevel || 1})`}
                 </span>
               </div>
 
@@ -13902,7 +13989,7 @@ export default function App() {
                 height: '160px',
                 position: 'relative',
                 filter: inspectedPlayer.portDestroyed
-                  ? 'grayscale(0.8) brightness(0.3) drop-shadow(0 0 10px rgba(239,68,68,0.7))'
+                  ? 'grayscale(0.9) brightness(0.24) contrast(1.5) sepia(0.8) hue-rotate(-20deg) drop-shadow(0 0 14px rgba(239,68,68,0.85))'
                   : 'drop-shadow(0 12px 20px rgba(0,0,0,0.5))',
                 transition: 'transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1)',
                 display: 'flex',
@@ -13921,6 +14008,14 @@ export default function App() {
                     filter: 'drop-shadow(0 8px 16px rgba(0,0,0,0.7))'
                   }}
                 />
+
+                {inspectedPlayer.portDestroyed && (
+                  <div style={{ position: 'absolute', inset: 0, zIndex: 12, pointerEvents: 'none' }}>
+                    <span style={{ position: 'absolute', top: '-12px', left: '22%', fontSize: '26px', animation: 'pulse 0.7s infinite alternate' }}>🔥</span>
+                    <span style={{ position: 'absolute', top: '14px', left: '56%', fontSize: '22px', animation: 'bounce 0.6s infinite alternate' }}>🔥</span>
+                    <span style={{ position: 'absolute', top: '-30px', left: '36%', fontSize: '26px', opacity: 0.85, animation: 'pulse 1.8s infinite' }}>💨</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -16252,9 +16347,12 @@ export default function App() {
                             
                             try {
                               if (auth.currentUser) {
-                                await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-                                  gold: gold + amt
-                                });
+                                const uid = auth.currentUser.uid;
+                                await runSerializedUserDocOp(uid, () =>
+                                  updateDoc(doc(db, 'users', uid), {
+                                    gold: gold + amt
+                                  })
+                                );
                               }
                               await createHarborEvent(targetUid, 'LOOT', {
                                 lootType: 'gold',
@@ -16270,9 +16368,12 @@ export default function App() {
 
                             try {
                               if (auth.currentUser) {
-                                await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-                                  gems: gems + amt
-                                });
+                                const uid = auth.currentUser.uid;
+                                await runSerializedUserDocOp(uid, () =>
+                                  updateDoc(doc(db, 'users', uid), {
+                                    gems: gems + amt
+                                  })
+                                );
                               }
                               await createHarborEvent(targetUid, 'LOOT', {
                                 lootType: 'gems',
@@ -16288,9 +16389,12 @@ export default function App() {
 
                             try {
                               if (auth.currentUser) {
-                                await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-                                  redGems: redGems + amt
-                                });
+                                const uid = auth.currentUser.uid;
+                                await runSerializedUserDocOp(uid, () =>
+                                  updateDoc(doc(db, 'users', uid), {
+                                    redGems: redGems + amt
+                                  })
+                                );
                               }
                               await createHarborEvent(targetUid, 'LOOT', {
                                 lootType: 'redGems',
@@ -17649,22 +17753,25 @@ export default function App() {
                   };
                 }
 
-                // Explicit direct persistence to Firestore
+                // Explicit direct persistence to Firestore via serialized queue
                 if (auth.currentUser) {
                   try {
-                    const userDocRef = doc(db, 'users', auth.currentUser.uid);
-                    await setDoc(userDocRef, {
-                      portDestroyed: false,
-                      ships: restoredShips,
-                      gems: newGems,
-                      updatedAt: new Date().toISOString()
-                    }, { merge: true });
+                    const uid = auth.currentUser.uid;
+                    const userDocRef = doc(db, 'users', uid);
+                    await runSerializedUserDocOp(uid, () =>
+                      setDoc(userDocRef, {
+                        portDestroyed: false,
+                        ships: restoredShips,
+                        gems: newGems,
+                        updatedAt: new Date().toISOString()
+                      }, { merge: true })
+                    );
                   } catch (e) {
                     console.error("Error rebuilding port in Firestore:", e);
                   }
                 }
 
-                alert(`🎉 تم إعادة إعمار الميناء وصيانة كافة سفن الأسطول بنجاح! تم خصم ${REBUILD_COST_GEMS} 💎 جوهرة، وأسطولك جاهز للإبحار.`);
+                showToast(`🎉 تم إعادة إعمار الميناء وصيانة كافة سفن الأسطول بنجاح! تم خصم ${REBUILD_COST_GEMS} 💎 جوهرة، وأسطولك جاهز للإبحار.`, 'success');
               }}
               style={{
                 background: 'linear-gradient(to bottom, #22c55e, #15803d)',

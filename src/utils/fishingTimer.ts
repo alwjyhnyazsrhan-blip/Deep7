@@ -1,4 +1,4 @@
-import { SHOP_SHIPS, getShipDataByLevel } from '../data';
+import { SHOP_SHIPS, getShipDataByLevel, SHIP_FISHING_MINUTES_BY_LEVEL } from '../data';
 import { ShipState } from '../types';
 
 export function parseDurationStrToMs(durationStr?: string, level = 0): number {
@@ -48,19 +48,17 @@ export function getShipFishingDurationMs(
   const level = typeof ship.level === 'number' ? ship.level : 0;
   const crew = ship.assignedCrew || [];
   const hasSailor = crew.includes('sailor') || crew.includes('sailors');
-  const hasLuck = crew.includes('luck');
 
-  // Use exact Fleet Warehouse (مستودع الأسطول) timings from shipsData for Levels 1-30
+  // Exact fishing times for Levels 1-31 (without sailor / accelerated with sailor)
+  const levelTiming = SHIP_FISHING_MINUTES_BY_LEVEL[level];
+  if (levelTiming) {
+    const minutes = hasSailor ? levelTiming.sailor : levelTiming.normal;
+    return Math.max(5000, Math.round(minutes * 60 * 1000));
+  }
+
   const shipData = getShipDataByLevel(level);
   if (shipData) {
-    const durationText =
-      hasSailor && hasLuck
-        ? shipData.sailorPlusLucky
-        : hasSailor
-          ? shipData.sailor
-          : hasLuck
-            ? shipData.withoutCrewPlusLucky
-            : shipData.withoutCrewFill;
+    const durationText = hasSailor ? shipData.sailor : shipData.withoutCrewFill;
     return parseDurationStrToMs(durationText, level);
   }
 
@@ -68,9 +66,6 @@ export function getShipFishingDurationMs(
   const specDuration = SHOP_SHIPS.find((sp) => sp.level === level)?.durationStr || ship.durationStr || '00:30';
   let durationMs = parseDurationStrToMs(specDuration, level);
   if (hasSailor) {
-    durationMs *= 0.5;
-  }
-  if (hasLuck) {
     durationMs *= 0.5;
   }
   return Math.max(5000, Math.round(durationMs));
