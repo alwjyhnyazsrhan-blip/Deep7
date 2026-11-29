@@ -39,6 +39,8 @@ export interface ChatMessage {
   channel?: 'general' | 'private' | 'tribe' | 'friends' | 'broadcast';
   recipientId?: string;
   recipientName?: string;
+  status?: 'pending' | 'sent' | 'failed';
+  errorMsg?: string;
 }
 
 interface ChatViewProps {
@@ -660,10 +662,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     gap: '12px',
                     width: '100%',
                     direction: 'ltr', // Avatar on Left, Right-aligned RTL content on Right
-                    background: isGoldCard
+                    background: msg.status === 'failed'
+                      ? 'linear-gradient(180deg, rgba(84, 16, 24, 0.96) 0%, rgba(44, 8, 14, 0.98) 100%)'
+                      : isGoldCard
                       ? 'linear-gradient(180deg, rgba(16, 46, 84, 0.96) 0%, rgba(8, 26, 52, 0.98) 100%)'
                       : 'linear-gradient(180deg, rgba(10, 34, 68, 0.96) 0%, rgba(5, 20, 44, 0.98) 100%)',
-                    border: isGoldCard
+                    border: msg.status === 'failed'
+                      ? '1.8px solid #ef4444'
+                      : isGoldCard
                       ? '1.8px solid #eab308'
                       : '1.5px solid #2367b5',
                     borderRadius: '14px',
@@ -816,11 +822,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       {msg.text}
                     </div>
 
-                    {/* Right-aligned Timestamp in Arabic-Indic numerals */}
+                    {/* Right-aligned Timestamp in Arabic-Indic numerals + delivery status */}
                     <div
                       style={{
                         display: 'flex',
                         justifyContent: 'flex-start',
+                        alignItems: 'center',
+                        gap: '10px',
+                        flexWrap: 'wrap',
                         marginTop: '1px',
                       }}
                     >
@@ -834,6 +843,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       >
                         {toArabicDigits(msg.time || '12:00')}
                       </span>
+                      {msg.status === 'pending' && (
+                        <span style={{ fontSize: '14px', color: '#fde047', fontWeight: '700' }}>
+                          ⏳ جاري الإرسال...
+                        </span>
+                      )}
+                      {msg.status === 'failed' && (
+                        <span style={{ fontSize: '14px', color: '#fca5a5', fontWeight: '800' }}>
+                          ⚠️ {msg.errorMsg || 'تعذر حفظ الرسالة في السيرفر'}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </div>

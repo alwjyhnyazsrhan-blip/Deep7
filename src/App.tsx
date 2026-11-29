@@ -1494,17 +1494,22 @@ export default function App() {
 
   // --- Secure Real-Time Global Chat Notification Helper ---
   const sendSecureChatMessage = async (sender: string, avatarIcon: string, text: string) => {
-    const activeUser = auth.currentUser || (isLocalMockMode() ? currentUser : null);
+    const authUser = auth.currentUser;
+    const isMock = localMockMode || isLocalMockMode();
+    const activeUser = authUser || (isMock ? currentUser : null);
     if (!activeUser) return;
     const now = new Date();
     const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
-    if (isLocalMockMode() || isQuotaExceeded()) {
+    const rawAvatar = String(avatarIcon || '⚓');
+    const safeAvatar = rawAvatar.length <= 500 ? rawAvatar : '⚓';
+
+    if (isMock && !authUser) {
       const localMsg: ChatMessage = {
         id: 'local_sys_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-        sender: String(sender || getEffectiveUsername() || '').slice(0, 100),
+        sender: String(sender || getEffectiveUsername() || '').slice(0, 64),
         senderId: activeUser.uid,
         userId: activeUser.uid,
-        avatar: String(avatarIcon || '⚓').slice(0, 30000),
+        avatar: safeAvatar,
         text: String(text || '').slice(0, 1000),
         time: timeStr,
         createdAt: now.toISOString(),
@@ -1515,10 +1520,10 @@ export default function App() {
     }
     try {
       await addDoc(collection(db, 'chats'), {
-        sender: String(sender || getEffectiveUsername() || '').slice(0, 100),
+        sender: String(sender || getEffectiveUsername() || '').slice(0, 64),
         senderId: activeUser.uid,
         userId: activeUser.uid,
-        avatar: String(avatarIcon || '⚓').slice(0, 30000),
+        avatar: safeAvatar,
         text: String(text || '').slice(0, 1000),
         time: timeStr,
         createdAt: now.toISOString()
@@ -4953,9 +4958,10 @@ export default function App() {
       setChatMessages(cachedMsgs);
     }
     if (!isLoggedIn || !currentUser || activeTab !== 'chat') return;
-    if (localMockMode || isLocalMockMode() || isQuotaExceeded()) return;
+    if (localMockMode || isLocalMockMode()) return;
 
-    const q = query(collection(db, 'chats'), limit(35));
+    // Order by createdAt desc + limit(35) using single-field index so the 35 LATEST messages are always streamed
+    const q = query(collection(db, 'chats'), orderBy('createdAt', 'desc'), limit(35));
     let isFirstSnapshot = true;
     setActiveListenersDelta(1);
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -4967,43 +4973,75 @@ export default function App() {
         if (changedCount > 0) trackFirestoreRead(changedCount);
       }
       const msgs: ChatMessage[] = [];
-      const currentUid = currentUser.uid || localStorage.getItem('pirate_local_uid') || '';
+      const currentUid = auth.currentUser?.uid || currentUser.uid || localStorage.getItem('pirate_local_uid') || '';
       const activeName = usernameRef.current;
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
+        const msgSenderId = data.senderId || data.userId || '';
+        const msgUserId = data.userId || data.senderId || '';
         msgs.push({
           id: docSnap.id,
           sender: resolveRealUsername(data.sender) || '',
+          senderId: msgSenderId,
           avatar: data.avatar || '⚓',
           text: data.text || '',
           time: data.time || '',
-          userId: data.userId || '',
+          userId: msgUserId,
           createdAt: data.createdAt || '',
-          isMe: (!!currentUid && data.userId === currentUid) || (!!data.sender && data.sender === activeName)
+          status: 'sent',
+          isMe:
+            (!!currentUid && (msgUserId === currentUid || msgSenderId === currentUid)) ||
+            (!!data.sender && data.sender === activeName)
         });
       });
 
       msgs.sort((a, b) => {
         const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
         const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-        if (tA && tB) return tA - tB;
+        if (tA !== tB) return tA - tB;
         return a.id.localeCompare(b.id);
       });
 
       setCachedData('global_chats_v1', msgs);
-      setChatMessages(msgs);
-    }, (err) => {
+      setChatMessages((prev) => {
+        const serverIds = new Set(msgs.map((m) => m.id));
+        const localUnsynced = prev.filter((m) => {
+          if (serverIds.has(m.id)) return false;
+          if (m.status === 'failed') return true;
+          if (m.status === 'pending') {
+            const mTime = m.createdAt ? new Date(m.createdAt).getTime() : 0;
+            const alreadyMatched = msgs.some(
+              (sm) =>
+                sm.text === m.text &&
+                (sm.senderId === m.senderId || sm.userId === m.userId) &&
+                Math.abs((sm.createdAt ? new Date(sm.createdAt).getTime() : 0) - mTime) < 15000
+            );
+            return !alreadyMatched;
+          }
+          return false;
+        });
+        if (localUnsynced.length === 0) return msgs;
+        return [...msgs, ...localUnsynced].sort((a, b) => {
+          const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          if (tA !== tB) return tA - tB;
+          return a.id.localeCompare(b.id);
+        });
+      });
+    }, (err: any) => {
       if (isQuotaError(err)) {
         setQuotaExceeded(true);
+        showToast('⚠️ تم الوصول للحد اليومي لقراءات Firestore — يتم عرض الرسائل المحفوظة محلياً.', 'info');
       } else {
-        console.warn("Could not fetch chats from Firestore:", err.message || err);
+        handleFirestoreError(err, OperationType.LIST, 'chats');
+        showToast('⚠️ تعذر تحديث رسائل الدردشة من السيرفر: ' + (err?.message || 'خطأ في الاتصال'), 'error');
       }
     });
     return () => {
       setActiveListenersDelta(-1);
       unsubscribe();
     };
-  }, [isLoggedIn, currentUser, activeTab, localMockMode]);
+  }, [isLoggedIn, currentUser?.uid, activeTab, localMockMode, showToast]);
 
   // --- Auto-scroll Chat to bottom when new messages arrive or when chat tab opens ---
   useEffect(() => {
@@ -6903,6 +6941,13 @@ export default function App() {
     localStorage.removeItem('pirate_login_in_progress');
 
     const authUser = auth.currentUser;
+    if (authUser && typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('mock') !== '1' && params.get('local') !== '1') {
+        setLocalMockMode(false);
+        setLocalMockModeState(false);
+      }
+    }
     if (!isLoadedFromFirebase.current || (authUser && activeAuthUidRef.current !== authUser.uid)) {
       const resolvedLoginName = resolveRealUsername(user, authUser?.displayName, localStorage.getItem('google_auth_name'), extractEmailUsername(authUser?.email));
       if (resolvedLoginName) setUsername(resolvedLoginName);
@@ -9667,63 +9712,94 @@ export default function App() {
   // --- Send Chat Message ---
   const sendChatMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    const msgText = chatInput.trim();
+    const msgText = chatInput.trim().slice(0, 1000);
     if (!msgText) return;
 
+    const authUser = auth.currentUser;
     const isMock = localMockMode || isLocalMockMode();
-    const activeUid = auth.currentUser?.uid || (isMock ? (currentUser?.uid || 'local_guest_captain') : '');
+    const activeUid = authUser?.uid || (isMock ? (currentUser?.uid || 'local_guest_captain') : '');
     if (!activeUid) {
-      showToast('يجب تسجيل الدخول لإرسال رسائل في الدردشة العالمية', 'error');
+      showToast('يجب تسجيل الدخول بحساب فعّال لإرسال رسائل في الدردشة العالمية', 'error');
       return;
     }
 
     const now = new Date();
+    const createdAtIso = now.toISOString();
     const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
 
-    // 1. Optimistic instant UI update: display message right away for sender
-    const tempId = 'temp_' + Date.now();
-    const myDisplayName = getEffectiveUsername();
+    // 1. Optimistic instant UI update: display message right away for sender with pending status
+    const tempId = 'temp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const myDisplayName = String(getEffectiveUsername() || 'قبطان').slice(0, 64);
+    const rawAvatar = String(avatar || '⚓');
+    const safeAvatarForDb = rawAvatar.length <= 500 ? rawAvatar : '⚓';
+
     const optimisticMsg: ChatMessage = {
       id: tempId,
       sender: myDisplayName,
       senderId: activeUid,
-      avatar: avatar || '⚓',
+      avatar: rawAvatar,
       text: msgText,
       time: timeStr,
       userId: activeUid,
-      createdAt: now.toISOString(),
-      isMe: true
+      createdAt: createdAtIso,
+      isMe: true,
+      status: isMock ? 'sent' : 'pending'
     };
     setChatMessages(prev => [...prev, optimisticMsg]);
     setChatInput('');
 
-    if (isMock || isQuotaExceeded()) {
-      if (isQuotaExceeded() && !isMock) {
-        showToast('⚠️ حصة Firebase ممتلئة حالياً — الرسالة ظاهرة محلياً فقط.', 'info');
-      }
+    // Only skip Firestore when genuinely in Local Mock Mode (never skip real authenticated user chats)
+    if (isMock) {
+      showToast('🧪 الوضع المحلي مفعّل — الرسالة معروضة محلياً فقط ولن تظهر للاعبين الآخرين.', 'info');
       return;
     }
 
-    // 2. Persist to Firestore for all players
+    // 2. Persist directly to Firestore 'chats' collection so all players receive it via onSnapshot
     try {
-      await addDoc(collection(db, 'chats'), {
+      const docRef = await addDoc(collection(db, 'chats'), {
         sender: myDisplayName,
         senderId: activeUid,
-        avatar: avatar || '⚓',
+        avatar: safeAvatarForDb,
         text: msgText,
         time: timeStr,
         userId: activeUid,
-        createdAt: now.toISOString()
+        createdAt: createdAtIso
       });
       trackFirestoreWrite(1);
+
+      setChatMessages(prev => {
+        const alreadyHasRealDoc = prev.some(m => m.id === docRef.id);
+        const updated = alreadyHasRealDoc
+          ? prev.filter(m => m.id !== tempId).map(m => (m.id === docRef.id ? { ...m, status: 'sent' as const } : m))
+          : prev.map(m => (m.id === tempId ? { ...m, id: docRef.id, status: 'sent' as const } : m));
+        const syncable = updated.filter(m => m.status !== 'failed' && !m.id.startsWith('temp_'));
+        if (syncable.length > 0) {
+          setCachedData('global_chats_v1', syncable.slice(-35));
+        }
+        return updated;
+      });
     } catch (err: any) {
-      if (isQuotaError(err)) {
+      const isQuota = isQuotaError(err);
+      if (isQuota) {
         setQuotaExceeded(true);
-        showToast('⚠️ تم الوصول للحد اليومي لـ Firebase؛ تم حفظ الرسالة محلياً فقط.', 'info');
       } else {
-        console.error("Error sending message to Firestore:", err);
-        showToast('⚠️ تعذر إرسال الرسالة إلى السيرفر: ' + (err.message || 'مشكلة في الاتصال'), 'error');
+        handleFirestoreError(err, OperationType.CREATE, 'chats');
       }
+      const readableError = isQuota
+        ? 'تم بلوغ الحد اليومي في Firebase'
+        : err?.code === 'permission-denied'
+        ? 'صلاحيات الكتابة مرفوضة — تأكد من تسجيل الدخول'
+        : (err?.message || 'تعذر الاتصال بالسيرفر');
+
+      // Keep the message visible with a clear failed badge — never hide it silently
+      setChatMessages(prev =>
+        prev.map(m =>
+          m.id === tempId
+            ? { ...m, status: 'failed', errorMsg: readableError }
+            : m
+        )
+      );
+      showToast(`❌ فشل حفظ الرسالة في الدردشة: ${readableError}`, 'error');
     }
   };
 

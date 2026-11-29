@@ -46,6 +46,8 @@ export interface ChatMessage {
   userId?: string;
   createdAt?: string;
   isMe?: boolean;
+  status?: 'pending' | 'sent' | 'failed';
+  errorMsg?: string;
 }
 
 export interface FriendRequest {
