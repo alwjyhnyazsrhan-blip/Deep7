@@ -57,6 +57,28 @@ import destroyedPortImg from './assets/images/destroyed_port_1784900250438.jpg';
 
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import {
+  getCachedData,
+  getStaleCachedData,
+  setCachedData,
+  invalidateCache,
+  isLocalMockMode,
+  setLocalMockMode,
+  isQuotaError,
+  isQuotaExceeded,
+  setQuotaExceeded,
+  onQuotaStatusChange,
+  DEFAULT_QUOTA_EXCEEDED_MSG,
+  trackFirestoreRead,
+  trackFirestoreWrite,
+  trackCacheHit,
+  setActiveListenersDelta,
+  getFirestoreStats,
+  onFirestoreStatsChange,
+  FirestoreTelemetryStats,
+  MOCK_LOCAL_PLAYERS,
+  MOCK_LOCAL_TRIBES,
+} from './utils/firestoreCache';
+import {
   executeFinancialTransaction,
   isNetworkOnline,
   notifyOfflineBlocked,
@@ -737,6 +759,26 @@ export default function App() {
     };
   }, []);
 
+  // --- Firebase Quota Optimization & Local Mock Preview Mode State ---
+  const [localMockMode, setLocalMockModeState] = useState<boolean>(() => isLocalMockMode());
+  const [quotaWarningMessage, setQuotaWarningMessage] = useState<string | null>(() =>
+    isQuotaExceeded() ? DEFAULT_QUOTA_EXCEEDED_MSG : null
+  );
+  const [firestoreStats, setFirestoreStats] = useState<FirestoreTelemetryStats>(() => getFirestoreStats());
+
+  useEffect(() => {
+    const unsubQuota = onQuotaStatusChange((exceeded, msg) => {
+      setQuotaWarningMessage(exceeded ? msg : null);
+    });
+    const unsubStats = onFirestoreStatsChange((nextStats) => {
+      setFirestoreStats(nextStats);
+    });
+    return () => {
+      unsubQuota();
+      unsubStats();
+    };
+  }, []);
+
   // --- Profile Settings ---
   const [username, setUsername] = useState(() => {
     const saved = localStorage.getItem('pirate_username') || '';
@@ -1253,12 +1295,15 @@ export default function App() {
     // Immediate visual presentation
     queueNotification(notifPayload);
 
-    // Broadcast live to /globalNotifications collection if permitted by Firestore rules
-    if (currentUser) {
+    // Broadcast live to /globalNotifications collection if permitted and not in mock/quota mode
+    if (currentUser && !isLocalMockMode() && !isQuotaExceeded()) {
       try {
         await addDoc(collection(db, 'globalNotifications'), notifPayload);
+        trackFirestoreWrite(1);
       } catch (err: any) {
-        if (err?.code !== 'permission-denied') {
+        if (isQuotaError(err)) {
+          setQuotaExceeded(true);
+        } else if (err?.code !== 'permission-denied') {
           handleFirestoreError(err, OperationType.CREATE, 'globalNotifications');
         }
       }
@@ -1449,22 +1494,42 @@ export default function App() {
 
   // --- Secure Real-Time Global Chat Notification Helper ---
   const sendSecureChatMessage = async (sender: string, avatarIcon: string, text: string) => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) return;
+    const activeUser = auth.currentUser || (isLocalMockMode() ? currentUser : null);
+    if (!activeUser) return;
     const now = new Date();
     const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    if (isLocalMockMode() || isQuotaExceeded()) {
+      const localMsg: ChatMessage = {
+        id: 'local_sys_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        sender: String(sender || getEffectiveUsername() || '').slice(0, 100),
+        senderId: activeUser.uid,
+        userId: activeUser.uid,
+        avatar: String(avatarIcon || '⚓').slice(0, 30000),
+        text: String(text || '').slice(0, 1000),
+        time: timeStr,
+        createdAt: now.toISOString(),
+        isMe: false,
+      };
+      setChatMessages(prev => [...prev.slice(-34), localMsg]);
+      return;
+    }
     try {
       await addDoc(collection(db, 'chats'), {
         sender: String(sender || getEffectiveUsername() || '').slice(0, 100),
-        senderId: currentUser.uid,
-        userId: currentUser.uid,
+        senderId: activeUser.uid,
+        userId: activeUser.uid,
         avatar: String(avatarIcon || '⚓').slice(0, 30000),
         text: String(text || '').slice(0, 1000),
         time: timeStr,
         createdAt: now.toISOString()
       });
+      trackFirestoreWrite(1);
     } catch (err: any) {
-      handleFirestoreError(err, OperationType.CREATE, 'chats');
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else {
+        handleFirestoreError(err, OperationType.CREATE, 'chats');
+      }
     }
   };
 
@@ -1481,8 +1546,8 @@ export default function App() {
 
   // --- Secure Multiplayer Harbor Event Dispatcher Helper ---
   const createHarborEvent = async (defenderId: string, type: string, payload: Record<string, any>): Promise<boolean> => {
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
+    const activeUser = auth.currentUser || (isLocalMockMode() ? currentUser : null);
+    if (!activeUser) {
       showToast('يجب تسجيل الدخول للتفاعل مع موانئ القراصنة', 'error');
       return false;
     }
@@ -1491,7 +1556,7 @@ export default function App() {
       showToast('⚠️ تعذر تحديد معرف حساب الخصم الحقيقي لإرسال الهجوم!', 'error');
       return false;
     }
-    if (resolvedDefenderId === currentUser.uid) {
+    if (resolvedDefenderId === activeUser.uid) {
       showToast('لا يمكنك استهداف مينائك الخاص!', 'error');
       return false;
     }
@@ -1513,16 +1578,27 @@ export default function App() {
         attackerLevel: payload?.attackerLevel ?? playerLevel,
       };
 
-      const createdDocRef = await addDoc(collection(db, 'harborEvents'), {
-        attackerId: currentUser.uid,
-        attackerName: actorName,
-        attackerAvatar: avatar || '☠️',
-        defenderId: resolvedDefenderId,
-        type,
-        payload: enrichedPayload,
-        status: 'PENDING',
-        createdAt: new Date().toISOString()
-      });
+      let createdEventId = `local_ev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      if (isLocalMockMode() || isQuotaExceeded()) {
+        if (isQuotaExceeded() && !isLocalMockMode()) {
+          showToast('⚠️ تم بلوغ حد الكتابة اليومي في Firebase حالياً؛ تم تنفيذ العملية محلياً دون تعليق.', 'warning');
+        }
+      } else {
+        const createdDocRef = await addDoc(collection(db, 'harborEvents'), {
+          attackerId: activeUser.uid,
+          attackerName: actorName,
+          attackerAvatar: avatar || '☠️',
+          defenderId: resolvedDefenderId,
+          type,
+          payload: enrichedPayload,
+          status: 'PENDING',
+          createdAt: new Date().toISOString()
+        });
+        createdEventId = createdDocRef.id;
+        trackFirestoreWrite(1);
+        invalidateCache(`visited_sign_${resolvedDefenderId}`);
+        invalidateCache(`user_profile_${resolvedDefenderId}`);
+      }
 
       const isBombingWeapon =
         type === 'ATOMIC_BOMB' ||
@@ -1542,8 +1618,8 @@ export default function App() {
           };
           const wType = type as BombingWeaponType;
           const optimisticEvent: GlobalBombingEvent = {
-            id: createdDocRef.id,
-            attackerId: currentUser.uid,
+            id: createdEventId,
+            attackerId: activeUser.uid,
             attackerName: actorName,
             attackerAvatar: avatar || '☠️',
             defenderId: resolvedDefenderId,
@@ -1553,10 +1629,10 @@ export default function App() {
             adTitle: payload?.adTitle,
             createdAt: new Date().toISOString(),
           };
-          seenGlobalBombingIdsRef.current.add(createdDocRef.id);
+          seenGlobalBombingIdsRef.current.add(createdEventId);
           setGlobalBombingEvents((prev) => [
             optimisticEvent,
-            ...prev.filter((item) => item.id !== createdDocRef.id).slice(0, 39),
+            ...prev.filter((item) => item.id !== createdEventId).slice(0, 39),
           ]);
           setLatestBombingPulseAt(Date.now());
         }
@@ -1603,8 +1679,13 @@ export default function App() {
 
       return true;
     } catch (err: any) {
-      handleFirestoreError(err, OperationType.CREATE, 'harborEvents');
-      showToast('⚠️ تعذر إرسال حدث الميناء إلى السيرفر: ' + (err.message || 'خطأ في الاتصال'), 'error');
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+        showToast('⚠️ تم بلوغ الحصة اليومية في Firebase حالياً، تم الحفاظ على استقرار اللعب محلياً.', 'warning');
+      } else {
+        handleFirestoreError(err, OperationType.CREATE, 'harborEvents');
+        showToast('⚠️ تعذر إرسال حدث الميناء إلى السيرفر: ' + (err.message || 'خطأ في الاتصال'), 'error');
+      }
       return false;
     }
   };
@@ -2680,38 +2761,58 @@ export default function App() {
     let freshPlayer = realPlayers.find(p => p.id === resolvedId || p.userId === resolvedId || p.userId === player?.userId || p.id === player?.id) || player;
 
     const targetDocId = resolvedId || player?.id || player?.userId;
-    if (targetDocId && db) {
-      try {
-        const snap = await getDoc(doc(db, 'users', targetDocId));
-        if (snap.exists()) {
-          const d = snap.data();
-          freshPlayer = {
-            ...freshPlayer,
-            id: snap.id,
-            userId: d.userId || snap.id,
-            email: (d.email || freshPlayer.email || '').toLowerCase().trim(),
-            migratedFromUid: d.migratedFromUid || freshPlayer.migratedFromUid || '',
-            username: d.username || freshPlayer.username,
-            avatar: d.avatar || freshPlayer.avatar,
-            gold: typeof d.gold === 'number' ? d.gold : (freshPlayer.gold || 0),
-            gems: typeof d.gems === 'number' ? d.gems : (freshPlayer.gems || 0),
-            redGems: typeof d.redGems === 'number' ? d.redGems : (freshPlayer.redGems || 0),
-            exp: typeof d.exp === 'number' ? d.exp : (freshPlayer.exp || 0),
-            ships: Array.isArray(d.ships) && d.ships.length > 0 ? d.ships : (freshPlayer.ships || []),
-            shipTowerLevel: typeof d.shipTowerLevel === 'number' ? d.shipTowerLevel : (freshPlayer.shipTowerLevel || 1),
-            fishStorageLevel: typeof d.fishStorageLevel === 'number' ? d.fishStorageLevel : (freshPlayer.fishStorageLevel || 1),
-            portDestroyed: !!d.portDestroyed,
-            crewServices: d.crewServices || freshPlayer.crewServices || {},
-            fishInventory: d.fishInventory || freshPlayer.fishInventory || {},
-            server: d.server || freshPlayer.server || 'سيرفر الأسطورة 1',
-            pirateClass: d.pirateClass || freshPlayer.pirateClass || 'صياد البحار',
-            tribeId: d.tribeId || freshPlayer.tribeId || '',
-            tribeName: d.tribeName || freshPlayer.tribeName || '',
-            updatedAt: d.updatedAt || new Date().toISOString()
-          };
+    if (targetDocId && db && !isLocalMockMode() && !isQuotaExceeded()) {
+      const profileCacheKey = `user_profile_${targetDocId}`;
+      const cachedProfile = getCachedData<any>(profileCacheKey, 60 * 1000);
+      if (cachedProfile) {
+        trackCacheHit(1);
+        freshPlayer = { ...freshPlayer, ...cachedProfile };
+      } else {
+        try {
+          const snap = await getDoc(doc(db, 'users', targetDocId));
+          trackFirestoreRead(1);
+          if (snap.exists()) {
+            const d = snap.data();
+            const merged = {
+              id: snap.id,
+              userId: d.userId || snap.id,
+              email: (d.email || freshPlayer.email || '').toLowerCase().trim(),
+              migratedFromUid: d.migratedFromUid || freshPlayer.migratedFromUid || '',
+              username: d.username || freshPlayer.username,
+              avatar: d.avatar || freshPlayer.avatar,
+              gold: typeof d.gold === 'number' ? d.gold : (freshPlayer.gold || 0),
+              gems: typeof d.gems === 'number' ? d.gems : (freshPlayer.gems || 0),
+              redGems: typeof d.redGems === 'number' ? d.redGems : (freshPlayer.redGems || 0),
+              exp: typeof d.exp === 'number' ? d.exp : (freshPlayer.exp || 0),
+              ships: Array.isArray(d.ships) && d.ships.length > 0 ? d.ships : (freshPlayer.ships || []),
+              shipTowerLevel: typeof d.shipTowerLevel === 'number' ? d.shipTowerLevel : (freshPlayer.shipTowerLevel || 1),
+              fishStorageLevel: typeof d.fishStorageLevel === 'number' ? d.fishStorageLevel : (freshPlayer.fishStorageLevel || 1),
+              portDestroyed: !!d.portDestroyed,
+              crewServices: d.crewServices || freshPlayer.crewServices || {},
+              fishInventory: d.fishInventory || freshPlayer.fishInventory || {},
+              server: d.server || freshPlayer.server || 'سيرفر الأسطورة 1',
+              pirateClass: d.pirateClass || freshPlayer.pirateClass || 'صياد البحار',
+              tribeId: d.tribeId || freshPlayer.tribeId || '',
+              tribeName: d.tribeName || freshPlayer.tribeName || '',
+              harborSign: d.harborSign || freshPlayer.harborSign || null,
+              updatedAt: d.updatedAt || new Date().toISOString()
+            };
+            freshPlayer = { ...freshPlayer, ...merged };
+            setCachedData(profileCacheKey, merged);
+          }
+        } catch (err) {
+          if (isQuotaError(err)) {
+            setQuotaExceeded(true);
+          } else {
+            console.warn("Could not fetch fresh user profile snapshot directly, falling back to cache:", err);
+          }
         }
-      } catch (err) {
-        console.warn("Could not fetch fresh user profile snapshot directly, falling back to cache:", err);
+      }
+    } else if (targetDocId) {
+      const stale = getStaleCachedData<any>(`user_profile_${targetDocId}`);
+      if (stale) {
+        trackCacheHit(1);
+        freshPlayer = { ...freshPlayer, ...stale };
       }
     }
 
@@ -4060,10 +4161,11 @@ export default function App() {
     cleanEmail: string,
     excludeUid?: string
   ): Promise<{ id: string; data: any; score: number } | null> => {
-    if (!cleanEmail) return null;
+    if (!cleanEmail || isLocalMockMode() || isQuotaExceeded()) return null;
     try {
-      const q = query(collection(db, 'users'), where('email', '==', cleanEmail));
+      const q = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(5));
       const snap = await getDocs(q);
+      trackFirestoreRead(snap.size || 1);
       if (snap.empty) return null;
 
       let bestDoc: { id: string; data: any; score: number } | null = null;
@@ -4077,7 +4179,11 @@ export default function App() {
       });
       return bestDoc;
     } catch (err) {
-      console.warn('Email account lookup notice:', err);
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else {
+        console.warn('Email account lookup notice:', err);
+      }
       return null;
     }
   };
@@ -4087,19 +4193,39 @@ export default function App() {
     const userDocRef = doc(db, 'users', user.uid);
     const cleanEmail = (user.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
     const isActivelyLoggingIn = Boolean(opts?.forceTakeoverSession || localStorage.getItem('pirate_login_in_progress') === 'true');
+    const userCacheKey = `user_doc_${user.uid}`;
 
     if (unsubUserSnapshot.current) {
       try { unsubUserSnapshot.current(); } catch {}
       unsubUserSnapshot.current = null;
     }
 
+    if (isLocalMockMode() || isQuotaExceeded()) {
+      const cachedDoc = getStaleCachedData<any>(userCacheKey);
+      if (cachedDoc) {
+        trackCacheHit(1);
+        applyFirestoreUserData(cachedDoc, { isInitialLoad: true });
+      }
+      activeAuthUidRef.current = user.uid;
+      isLoadedFromFirebase.current = true;
+      setUserDocReadyUid(user.uid);
+      setIsLoggedIn(true);
+      setLoadingFirebase(false);
+      return;
+    }
+
     const attachUserRealtimeListener = () => {
-      unsubUserSnapshot.current = onSnapshot(userDocRef, (docSnap) => {
+      if (isLocalMockMode() || isQuotaExceeded()) return;
+      let listenerClosed = false;
+      setActiveListenersDelta(1);
+      const rawUnsub = onSnapshot(userDocRef, (docSnap) => {
         if (isDeletingAccount.current || docSnap.metadata.hasPendingWrites) {
           return;
         }
         if (docSnap.exists()) {
+          trackFirestoreRead(1);
           const data = docSnap.data();
+          setCachedData(userCacheKey, data);
 
           const serverDeviceId = data.currentDeviceId;
           const localDeviceId = getOrCreateDeviceId();
@@ -4129,13 +4255,22 @@ export default function App() {
         setLoadingFirebase(false);
       }, (err) => {
         const msg = err?.message || String(err || '');
-        if (err?.code === 'unavailable' || /offline|unavailable/i.test(msg)) {
+        if (isQuotaError(err)) {
+          setQuotaExceeded(true);
+        } else if (err?.code === 'unavailable' || /offline|unavailable/i.test(msg)) {
           console.warn('Real-time user listener waiting for network recovery:', msg);
         } else {
           console.error("Error in real-time user document listener:", err);
         }
         setLoadingFirebase(false);
       });
+      unsubUserSnapshot.current = () => {
+        if (!listenerClosed) {
+          listenerClosed = true;
+          setActiveListenersDelta(-1);
+        }
+        rawUnsub();
+      };
     };
 
     const isTransientOfflineError = (err: any) => {
@@ -4147,14 +4282,22 @@ export default function App() {
       let initialSnap: any = null;
       try {
         initialSnap = await getDoc(userDocRef);
+        trackFirestoreRead(1);
       } catch (firstErr: any) {
-        if (isTransientOfflineError(firstErr)) {
+        if (isQuotaError(firstErr)) {
+          setQuotaExceeded(true);
+          initialSnap = await getDocFromCache(userDocRef).catch(() => null);
+        } else if (isTransientOfflineError(firstErr)) {
           await enableNetwork(db).catch(() => {});
           await new Promise(resolve => setTimeout(resolve, 600));
           try {
             initialSnap = await getDoc(userDocRef);
+            trackFirestoreRead(1);
           } catch (retryErr: any) {
-            if (isTransientOfflineError(retryErr)) {
+            if (isQuotaError(retryErr)) {
+              setQuotaExceeded(true);
+              initialSnap = await getDocFromCache(userDocRef).catch(() => null);
+            } else if (isTransientOfflineError(retryErr)) {
               initialSnap = await getDocFromCache(userDocRef).catch(() => null);
             } else {
               throw retryErr;
@@ -4166,9 +4309,18 @@ export default function App() {
       }
 
       if (!initialSnap) {
-        // Offline / cache empty: attach real-time listener so profile hydrates automatically once online
-        console.warn('Firestore temporarily offline during initial load; attaching real-time sync listener.');
-        attachUserRealtimeListener();
+        const staleDoc = getStaleCachedData<any>(userCacheKey);
+        if (staleDoc) {
+          trackCacheHit(1);
+          applyFirestoreUserData(staleDoc, { isInitialLoad: true });
+        }
+        if (!isQuotaExceeded() && !isLocalMockMode()) {
+          console.warn('Firestore temporarily offline during initial load; attaching real-time sync listener.');
+          attachUserRealtimeListener();
+        }
+        activeAuthUidRef.current = user.uid;
+        isLoadedFromFirebase.current = true;
+        setUserDocReadyUid(user.uid);
         setIsLoggedIn(true);
         setLoadingFirebase(false);
         return;
@@ -4253,6 +4405,7 @@ export default function App() {
           data = { ...data, ...backfill };
         }
 
+        setCachedData(userCacheKey, data);
         applyFirestoreUserData(data, { isInitialLoad: true });
         activeAuthUidRef.current = user.uid;
         isLoadedFromFirebase.current = true;
@@ -4274,7 +4427,9 @@ export default function App() {
           await setDoc(userDocRef, migratedData, { merge: true }).catch((err) => {
             console.error("Error migrating existing user document:", err);
           });
+          trackFirestoreWrite(1);
           await registerNewUserSession(user.uid);
+          setCachedData(userCacheKey, migratedData);
           applyFirestoreUserData(migratedData, { isInitialLoad: true });
           activeAuthUidRef.current = user.uid;
           isLoadedFromFirebase.current = true;
@@ -4324,10 +4479,12 @@ export default function App() {
             updatedAt: nowIso
           };
 
+          setCachedData(userCacheKey, initialData);
           applyFirestoreUserData(initialData, { isInitialLoad: true });
           await setDoc(userDocRef, initialData, { merge: true }).catch((err) => {
             console.error("Error creating initial user document:", err);
           });
+          trackFirestoreWrite(1);
           await registerNewUserSession(user.uid);
           activeAuthUidRef.current = user.uid;
           isLoadedFromFirebase.current = true;
@@ -4341,7 +4498,18 @@ export default function App() {
       setIsLoggedIn(true);
       setLoadingFirebase(false);
     } catch (error) {
-      if (isTransientOfflineError(error)) {
+      if (isQuotaError(error)) {
+        setQuotaExceeded(true);
+        const staleDoc = getStaleCachedData<any>(userCacheKey);
+        if (staleDoc) {
+          trackCacheHit(1);
+          applyFirestoreUserData(staleDoc, { isInitialLoad: true });
+        }
+        activeAuthUidRef.current = user.uid;
+        isLoadedFromFirebase.current = true;
+        setUserDocReadyUid(user.uid);
+        setIsLoggedIn(true);
+      } else if (isTransientOfflineError(error)) {
         console.warn("Firestore offline while loading user profile; attaching real-time listener:", error);
         attachUserRealtimeListener();
         setIsLoggedIn(true);
@@ -4425,6 +4593,60 @@ export default function App() {
     }
   };
 
+  const enterLocalMockMode = useCallback(() => {
+    setLocalMockMode(true);
+    setLocalMockModeState(true);
+    if (unsubUserSnapshot.current) {
+      try { unsubUserSnapshot.current(); } catch {}
+      unsubUserSnapshot.current = null;
+    }
+    const mockUid = auth.currentUser?.uid || 'local_guest_captain';
+    const mockName = username || 'قبطان المعاينة المحلي';
+    if (!username) {
+      setUsername(mockName);
+      try { localStorage.setItem('pirate_username', mockName); } catch {}
+    }
+    if (!auth.currentUser) {
+      setCurrentUser({
+        uid: mockUid,
+        email: 'local@preview.dev',
+        displayName: mockName,
+      } as any);
+    }
+    setRealPlayers((prev) => (prev.length > 0 ? prev : MOCK_LOCAL_PLAYERS));
+    setTribes((prev) => (prev.length > 0 ? prev : MOCK_LOCAL_TRIBES));
+    activeAuthUidRef.current = mockUid;
+    isLoadedFromFirebase.current = true;
+    setUserDocReadyUid(mockUid);
+    setIsLoggedIn(true);
+    setLoadingFirebase(false);
+    showToast('🧪 تم تفعيل وضع المعاينة المحلي (0 قراءات وكتابات Firestore)', 'success');
+  }, [username, showToast]);
+
+  const toggleLocalMockMode = useCallback(() => {
+    const nextEnabled = !localMockMode;
+    setLocalMockMode(nextEnabled);
+    setLocalMockModeState(nextEnabled);
+    if (nextEnabled) {
+      if (unsubUserSnapshot.current) {
+        try { unsubUserSnapshot.current(); } catch {}
+        unsubUserSnapshot.current = null;
+      }
+      setRealPlayers((prev) => (prev.length > 0 ? prev : MOCK_LOCAL_PLAYERS));
+      setTribes((prev) => (prev.length > 0 ? prev : MOCK_LOCAL_TRIBES));
+      showToast('🧪 تم تفعيل وضع المعاينة المحلي — لن يتم استهلاك أي حصة من Firebase', 'success');
+    } else {
+      showToast('☁️ تم إيقاف الوضع المحلي والعودة إلى Firebase', 'info');
+      if (auth.currentUser) {
+        loadAndSubscribeUserDocRef.current?.(auth.currentUser);
+      } else {
+        setCurrentUser(null);
+        setIsLoggedIn(false);
+        setAuthScreen('landing');
+      }
+    }
+  }, [localMockMode, showToast]);
+
   // --- Firebase Loading Effect with real-time onSnapshot ---
   useEffect(() => {
     const quickTimer = setTimeout(() => {
@@ -4433,9 +4655,11 @@ export default function App() {
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       clearTimeout(quickTimer);
-      setCurrentUser(user);
       if (user) {
+        setCurrentUser(user);
         await loadAndSubscribeUserDocRef.current?.(user);
+      } else if (isLocalMockMode()) {
+        enterLocalMockMode();
       } else {
         setCurrentUser(null);
         setIsLoggedIn(false);
@@ -4460,14 +4684,18 @@ export default function App() {
     };
   }, []);
 
-  // --- Flush data to Firestore before page unload / refresh ---
+  // --- Flush data to Firestore before page unload / refresh (only if actually modified) ---
   useEffect(() => {
     const handleBeforeUnload = () => {
+      if (isLocalMockMode() || isQuotaExceeded()) return;
       const user = auth.currentUser;
       if (!user || !isLoadedFromFirebase.current || isDeletingAccount.current || isSessionTerminated.current) return;
       const currentData = buildCurrentUserPayload();
+      if (lastDbData.current && areFieldsEqual(lastDbData.current, currentData)) return;
       const userDocRef = doc(db, 'users', user.uid);
-      setDoc(userDocRef, { userId: user.uid, ...currentData, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+      setDoc(userDocRef, { userId: user.uid, ...currentData, updatedAt: new Date().toISOString() }, { merge: true })
+        .then(() => trackFirestoreWrite(1))
+        .catch(() => {});
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
@@ -4483,9 +4711,10 @@ export default function App() {
     stopRogueAlliances, heatingEnergyIndex, isMusicMuted, isSfxMuted, lowGraphics
   ]);
 
-  // --- Active Session Continuous Validation (Interval + Tab Focus + Event) ---
+  // --- Active Session Validation (Focus + Realtime User Listener, zero 30s polling) ---
   useEffect(() => {
     const checkSessionActivity = async () => {
+      if (isLocalMockMode() || isQuotaExceeded()) return;
       const user = auth.currentUser;
       if (!user || isSessionTerminated.current || localStorage.getItem('pirate_login_in_progress') === 'true') return;
       const res = await verifyActiveSession(user.uid);
@@ -4513,23 +4742,21 @@ export default function App() {
     document.addEventListener('visibilitychange', handleFocusOrVisibility);
     window.addEventListener('session-terminated-by-other-device', handleSessionTerminatedEvent);
 
-    const interval = setInterval(checkSessionActivity, 30000);
-
     return () => {
       window.removeEventListener('focus', handleFocusOrVisibility);
       document.removeEventListener('visibilitychange', handleFocusOrVisibility);
       window.removeEventListener('session-terminated-by-other-device', handleSessionTerminatedEvent);
-      clearInterval(interval);
     };
   }, []);
 
-  // --- Firebase Auto-Save Effect ---
+  // --- Firebase Auto-Save Effect (8s debounce + dirty check + quota/mock guards) ---
   useEffect(() => {
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = null;
     }
 
+    if (isLocalMockMode() || isQuotaExceeded()) return;
     const user = auth.currentUser;
     if (!user || !isLoadedFromFirebase.current || isDeletingAccount.current || isSessionTerminated.current) return;
 
@@ -4545,10 +4772,12 @@ export default function App() {
     }
 
     const saveData = async () => {
+      if (isLocalMockMode() || isQuotaExceeded()) return;
       if (isDeletingAccount.current || !isLoadedFromFirebase.current || !auth.currentUser || isSessionTerminated.current) return;
       const activeUid = auth.currentUser.uid;
       try {
         await runSerializedUserDocOp(activeUid, async () => {
+          if (isLocalMockMode() || isQuotaExceeded()) return;
           if (isDeletingAccount.current || !isLoadedFromFirebase.current || auth.currentUser?.uid !== activeUid || isSessionTerminated.current) return;
           if (lastDbData.current && areFieldsEqual(lastDbData.current, currentData)) {
             return;
@@ -4559,11 +4788,17 @@ export default function App() {
             ...currentData,
             updatedAt: new Date().toISOString()
           }, { merge: true });
+          trackFirestoreWrite(1);
+          setCachedData(`user_doc_${activeUid}`, currentData);
           lastDbData.current = currentData;
         });
       } catch (error) {
         if (isVersionConflictError(error)) {
           console.warn("Auto-save skipped due to concurrent update:", error);
+          return;
+        }
+        if (isQuotaError(error)) {
+          setQuotaExceeded(true);
           return;
         }
         console.error("Error saving user profile to Firestore:", error);
@@ -4575,7 +4810,7 @@ export default function App() {
 
     saveTimeoutRef.current = setTimeout(() => {
       saveData();
-    }, 1200);
+    }, 8000);
 
     return () => {
       if (saveTimeoutRef.current) {
@@ -4596,6 +4831,10 @@ export default function App() {
 
   // --- Active Account & Email Cloud Synchronization ---
   const handleSyncAccount = async () => {
+    if (isLocalMockMode() || isQuotaExceeded()) {
+      showToast(isLocalMockMode() ? '🧪 الوضع المحلي مفعّل — يتم الحفظ في ذاكرة المتصفح بدون استهلاك Firestore.' : DEFAULT_QUOTA_EXCEEDED_MSG, 'warning');
+      return;
+    }
     const user = auth.currentUser;
     const userEmail = user?.email || localStorage.getItem('google_auth_email') || '';
     
@@ -4610,6 +4849,7 @@ export default function App() {
       const targetUid = user?.uid;
       let userDocRef = targetUid ? doc(db, 'users', targetUid) : null;
       let docSnap = userDocRef ? await getDoc(userDocRef) : null;
+      if (userDocRef) trackFirestoreRead(1);
 
       const cleanUserEmail = userEmail.toLowerCase().trim();
 
@@ -4626,6 +4866,8 @@ export default function App() {
             updatedAt: new Date().toISOString()
           };
           await setDoc(targetRef, migrated, { merge: true });
+          trackFirestoreWrite(1);
+          setCachedData(`user_doc_${targetUid}`, migrated);
           applyFirestoreUserData(migrated, { isInitialLoad: true });
           showToast('✅ تم استرجاع ومزامنة حسابك بالكامل من السحابة!', 'success');
           return;
@@ -4636,7 +4878,7 @@ export default function App() {
         const data = docSnap.data();
         // Check if a richer legacy doc exists for this same email when current doc is empty
         if (cleanUserEmail && scoreAccountDocProgress(data) <= 600) {
-          const legacyMatch = await findBestLegacyAccountByEmail(cleanUserEmail, targetUid);
+          const legacyMatch = await findBestLegacyAccountByEmail(cleanEmailOrEmpty(cleanUserEmail), targetUid);
           if (legacyMatch && legacyMatch.score > scoreAccountDocProgress(data) + 600 && targetUid) {
             const migrated = {
               ...legacyMatch.data,
@@ -4646,12 +4888,15 @@ export default function App() {
               updatedAt: new Date().toISOString()
             };
             await setDoc(doc(db, 'users', targetUid), migrated, { merge: true });
+            trackFirestoreWrite(1);
+            setCachedData(`user_doc_${targetUid}`, migrated);
             applyFirestoreUserData(migrated, { isInitialLoad: true });
             showToast('✅ تم استرجاع كامل تقدمك وإنجازاتك المرتبطة بهذا البريد!', 'success');
             return;
           }
         }
 
+        if (targetUid) setCachedData(`user_doc_${targetUid}`, data);
         applyFirestoreUserData(data, { isInitialLoad: false });
 
         if (userDocRef) {
@@ -4662,6 +4907,7 @@ export default function App() {
             ...(resolvedSyncUsername ? { username: resolvedSyncUsername } : {}),
             updatedAt: new Date().toISOString()
           }, { merge: true });
+          trackFirestoreWrite(1);
         }
 
         if (cleanUserEmail) {
@@ -4676,24 +4922,53 @@ export default function App() {
           updatedAt: new Date().toISOString()
         };
         await setDoc(doc(db, 'users', targetUid), currentData, { merge: true });
+        trackFirestoreWrite(1);
+        setCachedData(`user_doc_${targetUid}`, currentData);
         lastDbData.current = currentData;
         isLoadedFromFirebase.current = true;
         showToast('✅ تم إنشاء وحفظ وثيقة الحساب السحابي بنجاح!', 'success');
       }
     } catch (err: any) {
-      console.error('Account sync error:', err);
-      showToast('❌ تعذرت المزامنة المباشرة: ' + (err.message || 'حاول لاحقاً'), 'error');
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+        showToast(DEFAULT_QUOTA_EXCEEDED_MSG, 'warning');
+      } else {
+        console.error('Account sync error:', err);
+        showToast('❌ تعذرت المزامنة المباشرة: ' + (err.message || 'حاول لاحقاً'), 'error');
+      }
     }
   };
 
-  // --- Live Firestore Chat Subscription ---
+  function cleanEmailOrEmpty(e: string) {
+    return (e || '').toLowerCase().trim();
+  }
+
+  // --- On-Demand Firestore Chat Subscription (only active while Chat tab is open) ---
+  const usernameRef = useRef<string>(username);
+  usernameRef.current = username;
+
   useEffect(() => {
-    if (!isLoggedIn || !currentUser) return;
-    // Querying with limit avoids missing index or missing field errors on old chat entries
-    const q = query(collection(db, 'chats'), limit(100));
+    const cachedMsgs = getStaleCachedData<ChatMessage[]>('global_chats_v1');
+    if (cachedMsgs && cachedMsgs.length > 0 && chatMessages.length === 0) {
+      setChatMessages(cachedMsgs);
+    }
+    if (!isLoggedIn || !currentUser || activeTab !== 'chat') return;
+    if (localMockMode || isLocalMockMode() || isQuotaExceeded()) return;
+
+    const q = query(collection(db, 'chats'), limit(35));
+    let isFirstSnapshot = true;
+    setActiveListenersDelta(1);
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      if (isFirstSnapshot) {
+        trackFirestoreRead(snapshot.size || 1);
+        isFirstSnapshot = false;
+      } else {
+        const changedCount = snapshot.docChanges().length;
+        if (changedCount > 0) trackFirestoreRead(changedCount);
+      }
       const msgs: ChatMessage[] = [];
       const currentUid = currentUser.uid || localStorage.getItem('pirate_local_uid') || '';
+      const activeName = usernameRef.current;
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
         msgs.push({
@@ -4704,11 +4979,10 @@ export default function App() {
           time: data.time || '',
           userId: data.userId || '',
           createdAt: data.createdAt || '',
-          isMe: (!!currentUid && data.userId === currentUid) || (!!data.sender && data.sender === username)
+          isMe: (!!currentUid && data.userId === currentUid) || (!!data.sender && data.sender === activeName)
         });
       });
 
-      // Sort in-memory chronologically
       msgs.sort((a, b) => {
         const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
         const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
@@ -4716,12 +4990,20 @@ export default function App() {
         return a.id.localeCompare(b.id);
       });
 
+      setCachedData('global_chats_v1', msgs);
       setChatMessages(msgs);
     }, (err) => {
-      console.warn("Could not fetch chats from Firestore:", err.message || err);
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else {
+        console.warn("Could not fetch chats from Firestore:", err.message || err);
+      }
     });
-    return () => unsubscribe();
-  }, [isLoggedIn, currentUser, username]);
+    return () => {
+      setActiveListenersDelta(-1);
+      unsubscribe();
+    };
+  }, [isLoggedIn, currentUser, activeTab, localMockMode]);
 
   // --- Auto-scroll Chat to bottom when new messages arrive or when chat tab opens ---
   useEffect(() => {
@@ -4734,11 +5016,42 @@ export default function App() {
     }
   }, [chatMessages.length, activeTab]);
 
-  // --- Live Tribes Subscription (with user-doc snapshot fallback if /tribes rules restrict access) ---
-  useEffect(() => {
+  // --- Cached One-Time Tribes Loader (Replaces continuous onSnapshot) ---
+  const loadTribesOnce = useCallback(async (force = false) => {
     if (!isLoggedIn || !currentUser) return;
-    const q = query(collection(db, 'tribes'), limit(50));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    if (localMockMode || isLocalMockMode()) {
+      setTribes((prev) => (prev.length > 0 ? prev : MOCK_LOCAL_TRIBES));
+      return;
+    }
+
+    const cacheKey = 'tribes_list_v1';
+    if (!force) {
+      const cached = getCachedData<any[]>(cacheKey, 5 * 60 * 1000);
+      if (cached && cached.length > 0) {
+        trackCacheHit(cached.length);
+        setTribes((prev) => {
+          const map = new Map<string, any>();
+          prev.forEach(t => map.set(t.id, t));
+          cached.forEach(t => map.set(t.id, t));
+          return Array.from(map.values()).sort((a, b) => (b.power || 0) - (a.power || 0));
+        });
+        return;
+      }
+    }
+
+    if (isQuotaExceeded()) {
+      const stale = getStaleCachedData<any[]>(cacheKey);
+      if (stale && stale.length > 0) {
+        trackCacheHit(stale.length);
+        setTribes(stale);
+      }
+      return;
+    }
+
+    try {
+      const q = query(collection(db, 'tribes'), limit(30));
+      const snapshot = await getDocs(q);
+      trackFirestoreRead(snapshot.size || 1);
       const list: any[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
@@ -4757,236 +5070,301 @@ export default function App() {
           createdAt: data.createdAt || new Date().toISOString()
         });
       });
-      if (list.length === 0) return;
-      list.sort((a, b) => (b.power || 0) - (a.power || 0));
+      if (list.length > 0) {
+        list.sort((a, b) => (b.power || 0) - (a.power || 0));
+        setCachedData(cacheKey, list);
+        setTribes(prev => {
+          const map = new Map<string, any>();
+          prev.forEach(t => map.set(t.id, t));
+          list.forEach(t => map.set(t.id, t));
+          return Array.from(map.values()).sort((a, b) => (b.power || 0) - (a.power || 0));
+        });
+      }
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else if (err?.code !== 'permission-denied') {
+        console.warn("Could not fetch tribes from Firestore:", err?.message || err);
+      }
+      const stale = getStaleCachedData<any[]>(cacheKey);
+      if (stale && stale.length > 0) {
+        setTribes(stale);
+      } else {
+        try {
+          const local = JSON.parse(localStorage.getItem('pirate_local_tribes') || '[]');
+          if (Array.isArray(local) && local.length > 0) {
+            setTribes(prev => prev.length === 0 ? local : prev);
+          }
+        } catch (e) {}
+      }
+    }
+  }, [isLoggedIn, currentUser, localMockMode]);
+
+  useEffect(() => {
+    if (!isLoggedIn || !currentUser) return;
+    if (activeTab === 'tribes' || activeTab === 'leaderboard' || tribes.length === 0) {
+      loadTribesOnce(false);
+    }
+  }, [isLoggedIn, currentUser, activeTab, loadTribesOnce]);
+
+  // --- Cached Players & Leaderboard Loader (Replaces full-collection onSnapshot!) ---
+  const processRawPlayersList = useCallback((playerList: any[]) => {
+    if (!currentUser) return;
+
+    const fallbackTribesMap = new Map<string, any>();
+    for (const p of playerList) {
+      if (p.tribeSnapshot && typeof p.tribeSnapshot === 'object' && p.tribeSnapshot.id) {
+        const existingT = fallbackTribesMap.get(p.tribeSnapshot.id);
+        if (!existingT || (p.tribeSnapshot.power || 0) >= (existingT.power || 0)) {
+          fallbackTribesMap.set(p.tribeSnapshot.id, p.tribeSnapshot);
+        }
+      }
+    }
+
+    if (fallbackTribesMap.size > 0) {
       setTribes(prev => {
         const map = new Map<string, any>();
         prev.forEach(t => map.set(t.id, t));
-        list.forEach(t => map.set(t.id, t));
-        return Array.from(map.values()).sort((a, b) => (b.power || 0) - (a.power || 0));
+        let changed = false;
+        fallbackTribesMap.forEach((snapT, tid) => {
+          const cur = map.get(tid);
+          const snapUpdated = String(snapT.lastUpdated || '');
+          const curUpdated = String(cur?.lastUpdated || '');
+          if (!cur || (snapT.power || 0) > (cur.power || 0) || snapUpdated > curUpdated) {
+            map.set(tid, snapT);
+            changed = true;
+          }
+        });
+        return changed ? Array.from(map.values()) : prev;
       });
-    }, (err) => {
-      if (err?.code !== 'permission-denied') {
-        console.warn("Could not fetch tribes from Firestore:", err.message || err);
+    }
+
+    const aliasMap: Record<string, string> = {};
+    const supersededUids = new Set<string>();
+    for (const p of playerList) {
+      if (p.migratedFromUid && p.migratedFromUid !== p.id) {
+        aliasMap[p.migratedFromUid] = p.id;
+        supersededUids.add(p.migratedFromUid);
       }
-      try {
-        const local = JSON.parse(localStorage.getItem('pirate_local_tribes') || '[]');
-        if (Array.isArray(local) && local.length > 0) {
-          setTribes(prev => prev.length === 0 ? local : prev);
-        }
-      } catch (e) {}
-    });
-    return () => unsubscribe();
-  }, [isLoggedIn, currentUser]);
+    }
 
-  // --- Live Players & Leaderboard Subscription (Debounced to prevent full-app re-render storms) ---
+    const byEmail = new Map<string, any[]>();
+    for (const p of playerList) {
+      if (p.email) {
+        const list = byEmail.get(p.email) || [];
+        list.push(p);
+        byEmail.set(p.email, list);
+      }
+    }
+    byEmail.forEach((docsForEmail) => {
+      if (docsForEmail.length <= 1) return;
+      const sorted = [...docsForEmail].sort((a, b) => {
+        if (a.id === currentUser.uid) return -1;
+        if (b.id === currentUser.uid) return 1;
+        const aSup = supersededUids.has(a.id) ? 1 : 0;
+        const bSup = supersededUids.has(b.id) ? 1 : 0;
+        if (aSup !== bSup) return aSup - bSup;
+        const tA = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+        const tB = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+        if (tB !== tA) return tB - tA;
+        return scoreAccountDocProgress(b) - scoreAccountDocProgress(a);
+      });
+      const winner = sorted[0];
+      for (const dup of sorted.slice(1)) {
+        if (dup.id !== winner.id) {
+          aliasMap[dup.id] = winner.id;
+          supersededUids.add(dup.id);
+        }
+      }
+    });
+
+    uidAliasToCanonicalRef.current = aliasMap;
+
+    const cleanMyEmail = (currentUser.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
+    const myAliases: string[] = [];
+    for (const p of playerList) {
+      if (p.id === currentUser.uid) continue;
+      let resolved = p.id;
+      const seen = new Set<string>();
+      while (aliasMap[resolved] && !seen.has(resolved)) {
+        seen.add(resolved);
+        resolved = aliasMap[resolved];
+      }
+      if (resolved === currentUser.uid || (cleanMyEmail && p.email === cleanMyEmail)) {
+        myAliases.push(p.id);
+      }
+    }
+    const sortedAliases = Array.from(new Set(myAliases)).sort();
+    setMyAliasUids(prev => (prev.join(',') === sortedAliases.join(',') ? prev : sortedAliases));
+
+    const uniquePlayersMap = new Map<string, any>();
+    for (const p of playerList) {
+      if (supersededUids.has(p.id) && p.id !== currentUser.uid) continue;
+      const key = p.id || p.userId;
+      if (!uniquePlayersMap.has(key)) {
+        uniquePlayersMap.set(key, p);
+      }
+    }
+
+    const nowMs = Date.now();
+    const deduplicatedList = Array.from(uniquePlayersMap.values()).map((p: any) => {
+      const targetKey = getTargetDefenderId(p) || p.id || p.userId;
+      const overlay = targetKey ? recentAttackShipDamageRef.current[targetKey] : undefined;
+      if (!overlay) return p;
+      if (nowMs - overlay.appliedAt > 600000) {
+        delete recentAttackShipDamageRef.current[targetKey];
+        return p;
+      }
+      const incomingSig = getShipsSignature(p.ships);
+      if (incomingSig === overlay.baselineShipsKey) {
+        return {
+          ...p,
+          ships: overlay.ships,
+          portDestroyed: overlay.portDestroyed
+        };
+      }
+      delete recentAttackShipDamageRef.current[targetKey];
+      return p;
+    });
+    deduplicatedList.sort((a, b) => (b.gold || 0) - (a.gold || 0));
+    setRealPlayers(deduplicatedList);
+  }, [currentUser]);
+
+  const loadLeaderboardPlayers = useCallback(async (force = false) => {
+    if (!isLoggedIn || !currentUser) return;
+    if (localMockMode || isLocalMockMode()) {
+      setRealPlayers((prev) => (prev.length > 0 ? prev : MOCK_LOCAL_PLAYERS));
+      return;
+    }
+
+    const cacheKey = 'leaderboard_players_v1';
+    if (!force) {
+      const cached = getCachedData<any[]>(cacheKey, 5 * 60 * 1000);
+      if (cached && cached.length > 0) {
+        trackCacheHit(cached.length);
+        processRawPlayersList(cached);
+        return;
+      }
+    }
+
+    if (isQuotaExceeded()) {
+      const stale = getStaleCachedData<any[]>(cacheKey);
+      if (stale && stale.length > 0) {
+        trackCacheHit(stale.length);
+        processRawPlayersList(stale);
+      }
+      return;
+    }
+
+    try {
+      const q = query(collection(db, 'users'), limit(50));
+      const snapshot = await getDocs(q);
+      trackFirestoreRead(snapshot.size || 1);
+      const playerList: any[] = [];
+
+      snapshot.forEach((docSnap) => {
+        if (!docSnap.exists()) return;
+        const data = docSnap.data();
+        const docUserId = data.userId || docSnap.id;
+        const docEmail = (data.email || '').toLowerCase().trim();
+        const docUsername = resolveRealUsername(data.username, data.displayName, extractEmailUsername(docEmail));
+        if (!docUsername && !docEmail && scoreAccountDocProgress(data) === 0) {
+          return;
+        }
+
+        playerList.push({
+          id: docSnap.id,
+          userId: docUserId,
+          migratedFromUid: typeof data.migratedFromUid === 'string' ? data.migratedFromUid : '',
+          username: docUsername,
+          email: docEmail,
+          avatar: data.avatar || '⚓',
+          gold: typeof data.gold === 'number' ? data.gold : 0,
+          gems: typeof data.gems === 'number' ? data.gems : 0,
+          redGems: typeof data.redGems === 'number' ? data.redGems : 0,
+          exp: typeof data.exp === 'number' ? data.exp : 0,
+          tribeDonations:
+            typeof data.tribeDonations === 'number'
+              ? data.tribeDonations
+              : typeof data.donations === 'number'
+              ? data.donations
+              : 0,
+          photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+          boomPoints: typeof data.boomPoints === 'number' ? data.boomPoints : undefined,
+          country: data.country || undefined,
+          ships: data.ships || [],
+          crew: data.crew || [],
+          weapons: data.weapons || {},
+          battleReports: data.battleReports || [],
+          fishInventory: data.fishInventory || {},
+          shipTowerLevel: typeof data.shipTowerLevel === 'number' ? data.shipTowerLevel : 1,
+          fishStorageLevel: typeof data.fishStorageLevel === 'number' ? data.fishStorageLevel : 1,
+          portDestroyed: !!data.portDestroyed,
+          activeAd: data.activeAd || null,
+          harborSign: data.harborSign || null,
+          crewServices: data.crewServices || {},
+          pirateClass: data.pirateClass || 'صياد البحار',
+          server: data.server || 'سيرفر الأسطورة 1',
+          tribeId: data.tribeId || '',
+          tribeName: data.tribeName || '',
+          tribeSnapshot: data.tribeSnapshot || null,
+          friends: data.friends || [],
+          friendRequests: data.friendRequests || [],
+          updatedAt: data.updatedAt || new Date().toISOString()
+        });
+      });
+
+      setCachedData(cacheKey, playerList);
+      processRawPlayersList(playerList);
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else {
+        console.warn("Could not load user profiles for leaderboard:", err?.message || err);
+      }
+      const stale = getStaleCachedData<any[]>(cacheKey);
+      if (stale && stale.length > 0) {
+        processRawPlayersList(stale);
+      }
+    }
+  }, [isLoggedIn, currentUser, localMockMode, processRawPlayersList]);
+
   useEffect(() => {
     if (!isLoggedIn || !currentUser) return;
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const q = query(collection(db, 'users'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        const playerList: any[] = [];
-        const fallbackTribesMap = new Map<string, any>();
+    const needsPlayers =
+      activeTab === 'leaderboard' ||
+      activeTab === 'friends' ||
+      activeTab === 'tribes' ||
+      activeTab === 'battle' ||
+      realPlayers.length === 0;
+    if (needsPlayers) {
+      loadLeaderboardPlayers(false);
+    }
+  }, [isLoggedIn, currentUser, activeTab, loadLeaderboardPlayers]);
 
-        snapshot.forEach((docSnap) => {
-          if (!docSnap.exists()) return;
-          const data = docSnap.data();
-          const docUserId = data.userId || docSnap.id;
-          const docEmail = (data.email || '').toLowerCase().trim();
-          const docUsername = resolveRealUsername(data.username, data.displayName, extractEmailUsername(docEmail));
-          if (!docUsername && !docEmail && scoreAccountDocProgress(data) === 0) {
-            return;
-          }
-
-          if (data.tribeSnapshot && typeof data.tribeSnapshot === 'object' && data.tribeSnapshot.id) {
-            const existingT = fallbackTribesMap.get(data.tribeSnapshot.id);
-            if (!existingT || (data.tribeSnapshot.power || 0) >= (existingT.power || 0)) {
-              fallbackTribesMap.set(data.tribeSnapshot.id, data.tribeSnapshot);
-            }
-          }
-
-          playerList.push({
-            id: docSnap.id,
-            userId: docUserId,
-            migratedFromUid: typeof data.migratedFromUid === 'string' ? data.migratedFromUid : '',
-            username: docUsername,
-            email: docEmail,
-            avatar: data.avatar || '⚓',
-            gold: typeof data.gold === 'number' ? data.gold : 0,
-            gems: typeof data.gems === 'number' ? data.gems : 0,
-            redGems: typeof data.redGems === 'number' ? data.redGems : 0,
-            exp: typeof data.exp === 'number' ? data.exp : 0,
-            tribeDonations:
-              typeof data.tribeDonations === 'number'
-                ? data.tribeDonations
-                : typeof data.donations === 'number'
-                ? data.donations
-                : 0,
-            photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
-            boomPoints: typeof data.boomPoints === 'number' ? data.boomPoints : undefined,
-            country: data.country || undefined,
-            ships: data.ships || [],
-            crew: data.crew || [],
-            weapons: data.weapons || {},
-            battleReports: data.battleReports || [],
-            fishInventory: data.fishInventory || {},
-            shipTowerLevel: typeof data.shipTowerLevel === 'number' ? data.shipTowerLevel : 1,
-            fishStorageLevel: typeof data.fishStorageLevel === 'number' ? data.fishStorageLevel : 1,
-            portDestroyed: !!data.portDestroyed,
-            activeAd: data.activeAd || null,
-            harborSign: data.harborSign || null,
-            crewServices: data.crewServices || {},
-            pirateClass: data.pirateClass || 'صياد البحار',
-            server: data.server || 'سيرفر الأسطورة 1',
-            tribeId: data.tribeId || '',
-            tribeName: data.tribeName || '',
-            tribeSnapshot: data.tribeSnapshot || null,
-            friends: data.friends || [],
-            friendRequests: data.friendRequests || [],
-            updatedAt: data.updatedAt || new Date().toISOString()
-          });
-        });
-
-        // Only update tribes if fallbackTribesMap introduces missing or stronger tribe data
-        if (fallbackTribesMap.size > 0) {
-          setTribes(prev => {
-            const map = new Map<string, any>();
-            prev.forEach(t => map.set(t.id, t));
-            let changed = false;
-            fallbackTribesMap.forEach((snapT, tid) => {
-              const cur = map.get(tid);
-              const snapUpdated = String(snapT.lastUpdated || '');
-              const curUpdated = String(cur?.lastUpdated || '');
-              if (!cur || (snapT.power || 0) > (cur.power || 0) || snapUpdated > curUpdated) {
-                map.set(tid, snapT);
-                changed = true;
-              }
-            });
-            return changed ? Array.from(map.values()) : prev;
-          });
-        }
-
-        // Build canonical UID resolution map across migrated & same-email duplicate documents
-        const aliasMap: Record<string, string> = {};
-        const supersededUids = new Set<string>();
-        for (const p of playerList) {
-          if (p.migratedFromUid && p.migratedFromUid !== p.id) {
-            aliasMap[p.migratedFromUid] = p.id;
-            supersededUids.add(p.migratedFromUid);
-          }
-        }
-
-        // Group same-email docs and pick the canonical active document (preferring currentUser.uid or highest updatedAt/progress)
-        const byEmail = new Map<string, any[]>();
-        for (const p of playerList) {
-          if (p.email) {
-            const list = byEmail.get(p.email) || [];
-            list.push(p);
-            byEmail.set(p.email, list);
-          }
-        }
-        const canonicalEmailChosen = new Map<string, any>();
-        byEmail.forEach((docsForEmail, emailKey) => {
-          if (docsForEmail.length <= 1) {
-            canonicalEmailChosen.set(emailKey, docsForEmail[0]);
-            return;
-          }
-          const sorted = [...docsForEmail].sort((a, b) => {
-            if (a.id === currentUser.uid) return -1;
-            if (b.id === currentUser.uid) return 1;
-            const aSup = supersededUids.has(a.id) ? 1 : 0;
-            const bSup = supersededUids.has(b.id) ? 1 : 0;
-            if (aSup !== bSup) return aSup - bSup;
-            const tA = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
-            const tB = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
-            if (tB !== tA) return tB - tA;
-            return scoreAccountDocProgress(b) - scoreAccountDocProgress(a);
-          });
-          const winner = sorted[0];
-          canonicalEmailChosen.set(emailKey, winner);
-          for (const dup of sorted.slice(1)) {
-            if (dup.id !== winner.id) {
-              aliasMap[dup.id] = winner.id;
-              supersededUids.add(dup.id);
-            }
-          }
-        });
-
-        uidAliasToCanonicalRef.current = aliasMap;
-
-        const cleanMyEmail = (currentUser.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
-        const myAliases: string[] = [];
-        for (const p of playerList) {
-          if (p.id === currentUser.uid) continue;
-          let resolved = p.id;
-          const seen = new Set<string>();
-          while (aliasMap[resolved] && !seen.has(resolved)) {
-            seen.add(resolved);
-            resolved = aliasMap[resolved];
-          }
-          if (resolved === currentUser.uid || (cleanMyEmail && p.email === cleanMyEmail)) {
-            myAliases.push(p.id);
-          }
-        }
-        const sortedAliases = Array.from(new Set(myAliases)).sort();
-        setMyAliasUids(prev => (prev.join(',') === sortedAliases.join(',') ? prev : sortedAliases));
-
-        // Deduplicate leaderboard/visit list to canonical active documents only
-        const uniquePlayersMap = new Map<string, any>();
-        for (const p of playerList) {
-          if (supersededUids.has(p.id) && p.id !== currentUser.uid) continue;
-          const key = p.id || p.userId;
-          if (!uniquePlayersMap.has(key)) {
-            uniquePlayersMap.set(key, p);
-          }
-        }
-
-        const nowMs = Date.now();
-        const deduplicatedList = Array.from(uniquePlayersMap.values()).map((p: any) => {
-          const targetKey = getTargetDefenderId(p) || p.id || p.userId;
-          const overlay = targetKey ? recentAttackShipDamageRef.current[targetKey] : undefined;
-          if (!overlay) return p;
-          if (nowMs - overlay.appliedAt > 600000) {
-            delete recentAttackShipDamageRef.current[targetKey];
-            return p;
-          }
-          const incomingSig = getShipsSignature(p.ships);
-          if (incomingSig === overlay.baselineShipsKey) {
-            return {
-              ...p,
-              ships: overlay.ships,
-              portDestroyed: overlay.portDestroyed
-            };
-          }
-          delete recentAttackShipDamageRef.current[targetKey];
-          return p;
-        });
-        deduplicatedList.sort((a, b) => (b.gold || 0) - (a.gold || 0));
-
-        setRealPlayers(deduplicatedList);
-      }, 1500);
-    }, (err) => {
-      console.warn("Could not listen to user profiles for leaderboard:", err.message || err);
-    });
-    return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      unsubscribe();
-    };
-  }, [isLoggedIn, currentUser]);
-
-  // --- Live Firestore Global Notifications Listener ---
+  // --- Scoped Live Firestore Global Notifications Listener (only new events since login) ---
   useEffect(() => {
     if (!isLoggedIn || !currentUser) return;
+    if (localMockMode || isLocalMockMode() || isQuotaExceeded()) return;
     const mountTime = Date.now() - 4000;
+    const mountIso = new Date(mountTime).toISOString();
     const qNotifs = query(
       collection(db, 'globalNotifications'),
+      where('createdAt', '>=', mountIso),
       orderBy('createdAt', 'desc'),
-      limit(20)
+      limit(10)
     );
 
+    let isFirstNotifSnap = true;
+    setActiveListenersDelta(1);
     const unsubscribe = onSnapshot(qNotifs, (snapshot) => {
+      if (isFirstNotifSnap) {
+        if (snapshot.size > 0) trackFirestoreRead(snapshot.size);
+        isFirstNotifSnap = false;
+      } else {
+        const addedCount = snapshot.docChanges().length;
+        if (addedCount > 0) trackFirestoreRead(addedCount);
+      }
       snapshot.docChanges().forEach((change) => {
         if (change.type === 'added') {
           const data = change.doc.data() as GlobalNotification;
@@ -5010,15 +5388,20 @@ export default function App() {
         }
       });
     }, (err) => {
-      if (err?.code !== 'permission-denied') {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else if (err?.code !== 'permission-denied') {
         handleFirestoreError(err, OperationType.GET, 'globalNotifications');
       }
     });
 
-    return () => unsubscribe();
-  }, [isLoggedIn, currentUser]);
+    return () => {
+      setActiveListenersDelta(-1);
+      unsubscribe();
+    };
+  }, [isLoggedIn, currentUser, localMockMode]);
 
-  // --- Live Global Bombing Feed Listener (from /harborEvents) ---
+  // --- Scoped Global Bombing Feed Listener (Recent 15 mins, max 15 docs) ---
   const realPlayersRef = useRef<any[]>(realPlayers);
   realPlayersRef.current = realPlayers;
 
@@ -5028,7 +5411,15 @@ export default function App() {
       return;
     }
 
+    const cachedBombings = getCachedData<GlobalBombingEvent[]>('recent_bombings_v1', 2 * 60 * 1000);
+    if (cachedBombings && cachedBombings.length > 0 && globalBombingEvents.length === 0) {
+      setGlobalBombingEvents(cachedBombings);
+    }
+
+    if (localMockMode || isLocalMockMode() || isQuotaExceeded()) return;
+
     const mountTime = Date.now() - 4000;
+    const recentWindowIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
     const weaponLabelMap: Record<BombingWeaponType, string> = {
       ATOMIC_BOMB: 'قنبلة الموت الأسود',
       AD_BOMB: 'رسالة تفجير',
@@ -5039,14 +5430,22 @@ export default function App() {
 
     const qBombings = query(
       collection(db, 'harborEvents'),
+      where('createdAt', '>=', recentWindowIso),
       orderBy('createdAt', 'desc'),
-      limit(100)
+      limit(15)
     );
 
     let initialLoaded = false;
+    setActiveListenersDelta(1);
     const unsubscribe = onSnapshot(
       qBombings,
       (snapshot) => {
+        if (!initialLoaded) {
+          if (snapshot.size > 0) trackFirestoreRead(snapshot.size);
+        } else {
+          const changed = snapshot.docChanges().length;
+          if (changed > 0) trackFirestoreRead(changed);
+        }
         const list: GlobalBombingEvent[] = [];
         let hasNewFreshBomb = false;
 
@@ -5097,18 +5496,26 @@ export default function App() {
         });
 
         initialLoaded = true;
+        setCachedData('recent_bombings_v1', list);
         setGlobalBombingEvents(list);
         if (hasNewFreshBomb) {
           setLatestBombingPulseAt(Date.now());
         }
       },
       (err) => {
-        console.warn('Global bombings listener warning:', err?.message || err);
+        if (isQuotaError(err)) {
+          setQuotaExceeded(true);
+        } else {
+          console.warn('Global bombings listener warning:', err?.message || err);
+        }
       }
     );
 
-    return () => unsubscribe();
-  }, [isLoggedIn, currentUser]);
+    return () => {
+      setActiveListenersDelta(-1);
+      unsubscribe();
+    };
+  }, [isLoggedIn, currentUser, localMockMode]);
 
   // --- Automated Milestone Tracker for Player Level & Facility Upgrades ---
   const prevPlayerLevel = useRef<number>(playerLevel);
@@ -5303,7 +5710,7 @@ export default function App() {
   // --- Live Firestore Harbor Events & Defender Defense Engine (Primary UID + Alias/Email Fallback, Atomic Batch) ---
   const myAliasKey = myAliasUids.join(',');
   useEffect(() => {
-    if (!isLoggedIn || !currentUser || userDocReadyUid !== currentUser.uid) return;
+    if (!isLoggedIn || !currentUser || userDocReadyUid !== currentUser.uid || localMockMode || isLocalMockMode() || isQuotaExceeded()) return;
 
     const aliasSet = new Set(myAliasUids);
     const cleanMyEmail = (currentUser.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
@@ -5370,7 +5777,9 @@ export default function App() {
           updateDoc(doc(db, 'harborEvents', evId), {
             status: 'PROCESSED',
             processedAt: new Date().toISOString(),
-          }).catch(() => {});
+          }).then(() => trackFirestoreWrite(1)).catch((err) => {
+            if (isQuotaError(err)) setQuotaExceeded(true);
+          });
         }
 
         try {
@@ -5980,40 +6389,72 @@ export default function App() {
 
       runSerializedUserDocOp(currentUser.uid, () =>
         updateDoc(userDocRef, dbPatch)
-      ).catch((err) => {
-        if (!isVersionConflictError(err)) console.error(err);
+      ).then(() => {
+        trackFirestoreWrite(1);
+      }).catch((err) => {
+        if (isQuotaError(err)) {
+          setQuotaExceeded(true);
+        } else if (!isVersionConflictError(err)) {
+          console.error(err);
+        }
       });
     };
 
-    // 1. Primary listener targeting active authenticated UID
+    // 1. Primary scoped listener targeting ONLY active authenticated UID (max 25 recent events)
     const qPrimary = query(
       collection(db, 'harborEvents'),
-      where('defenderId', '==', currentUser.uid)
+      where('defenderId', '==', currentUser.uid),
+      limit(25)
     );
+    setActiveListenersDelta(1);
     const unsubPrimary = onSnapshot(qPrimary, (snapshot) => {
+      trackFirestoreRead(snapshot.docChanges().length || 0);
       processHarborChanges(snapshot.docChanges());
     }, (err) => {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+        return;
+      }
       handleFirestoreError(err, OperationType.GET, 'harborEvents');
     });
 
-    // 2. Fallback listener for PENDING events targeting any superseded/alias UID or matching email
-    const qPending = query(
-      collection(db, 'harborEvents'),
-      where('status', '==', 'PENDING')
-    );
-    const unsubPending = onSnapshot(qPending, (snapshot) => {
-      processHarborChanges(snapshot.docChanges());
-    }, (err) => {
-      console.warn('Pending harborEvents listener warning:', err?.message || err);
-    });
+    // 2. Scoped one-time cached check for alias UIDs (replaces global qPending full-collection onSnapshot!)
+    const aliasTargets = myAliasUids.filter((id) => id && id !== currentUser.uid).slice(0, 10);
+    if (aliasTargets.length > 0 && !isQuotaExceeded()) {
+      const aliasCacheKey = `harbor_alias_check_${currentUser.uid}`;
+      const alreadyChecked = getCachedData<boolean>(aliasCacheKey, 2 * 60 * 1000);
+      if (!alreadyChecked) {
+        const qAlias = query(
+          collection(db, 'harborEvents'),
+          where('defenderId', 'in', aliasTargets),
+          limit(15)
+        );
+        getDocs(qAlias).then((snap) => {
+          trackFirestoreRead(snap.size || 1);
+          setCachedData(aliasCacheKey, true);
+          const syntheticChanges = snap.docs
+            .filter((d) => !d.data().status || d.data().status === 'PENDING')
+            .map((d) => ({ type: 'added', doc: d }));
+          if (syntheticChanges.length > 0) {
+            processHarborChanges(syntheticChanges);
+          }
+        }).catch((err) => {
+          if (isQuotaError(err)) {
+            setQuotaExceeded(true);
+          } else {
+            console.warn('Alias harborEvents check warning:', err?.message || err);
+          }
+        });
+      }
+    }
 
     return () => {
+      setActiveListenersDelta(-1);
       unsubPrimary();
-      unsubPending();
     };
-  }, [isLoggedIn, currentUser, userDocReadyUid, myAliasKey, playHarborAttackVisual]);
+  }, [isLoggedIn, currentUser, userDocReadyUid, myAliasKey, playHarborAttackVisual, localMockMode]);
 
-  // --- Live Wooden Signboard Listener for Visited Harbor (AD_BOMB & DETONATION_MESSAGE) ---
+  // --- Cached One-Time Wooden Signboard Loader for Visited Harbor (Replaces continuous onSnapshot) ---
   useEffect(() => {
     if (!inspectedPlayerShipVisit || !inspectedPlayer) {
       setVisitedHarborSign(null);
@@ -6026,111 +6467,141 @@ export default function App() {
     const targetDocId = getTargetDefenderId(inspectedPlayer);
     if (!targetDocId || targetDocId.startsWith('rival_')) return;
 
+    const applySignDocs = (rawEvents: any[]) => {
+      const nowMs = Date.now();
+      let bestEventSign = null as HarborSignData | null;
+      let bestCreatedMs = 0;
+      let lastAdKey: string | undefined;
+      let lastAdTitle: string | undefined;
+      let hasActiveBombingDestruction = false;
+
+      for (const ev of rawEvents) {
+        const createdIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : '';
+        const createdMs = createdIso ? new Date(createdIso).getTime() : 0;
+        if (createdMs > 0 && nowMs - createdMs < 60 * 60 * 1000) {
+          if (ev?.type === 'ATOMIC_BOMB' || ev?.type === 'AD_BOMB' || ev?.payload?.allDestroyed) {
+            hasActiveBombingDestruction = true;
+          }
+        }
+
+        if (ev?.type !== 'AD_BOMB' && ev?.type !== 'DETONATION_MESSAGE') continue;
+        if (!Number.isFinite(createdMs) || createdMs <= 0) continue;
+
+        const expiresIso =
+          typeof ev.payload?.expiresAt === 'string' && ev.payload.expiresAt
+            ? ev.payload.expiresAt
+            : new Date(createdMs + 60 * 60 * 1000).toISOString();
+        const expiresMs = new Date(expiresIso).getTime();
+        if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
+
+        let msg = '';
+        if (ev.type === 'DETONATION_MESSAGE') {
+          msg = typeof ev.payload?.message === 'string' ? ev.payload.message.trim() : '';
+        } else {
+          msg =
+            (typeof ev.payload?.customMessage === 'string' && ev.payload.customMessage.trim()) ||
+            (ev.payload?.allDestroyed ? 'تم تدمير سفينك' : (ev.payload?.adTitle || 'تم تدمير سفينك'));
+        }
+        if (!msg) continue;
+
+        const rankBoost = ev.type === 'DETONATION_MESSAGE' ? 500 : 0;
+        if (!bestEventSign || createdMs + rankBoost >= bestCreatedMs) {
+          bestCreatedMs = createdMs + rankBoost;
+          if (typeof ev.payload?.adKey === 'string' && ev.payload.adKey) {
+            lastAdKey = ev.payload.adKey;
+          }
+          if (typeof ev.payload?.adTitle === 'string' && ev.payload.adTitle) {
+            lastAdTitle = ev.payload.adTitle;
+          }
+          bestEventSign = {
+            message: msg,
+            adKey: lastAdKey,
+            adTitle: lastAdTitle,
+            attackerId: ev.attackerId || '',
+            attackerName: ev.attackerName || '',
+            createdAt: createdIso,
+            expiresAt: expiresIso,
+          };
+        }
+      }
+
+      if (hasActiveBombingDestruction) {
+        setInspectedPlayer((prev: any) => {
+          if (!prev) return prev;
+          if (prev.portDestroyed && Array.isArray(prev.ships) && prev.ships.length > 0 && prev.ships.every((s: any) => typeof s.heart === 'number' && s.heart <= 0)) {
+            return prev;
+          }
+          const currentShips = (prev.ships && Array.isArray(prev.ships) && prev.ships.length > 0)
+            ? prev.ships
+            : getInspectedPlayerShips(prev);
+          const destroyedShips = currentShips.map((s: any) => ({
+            ...normalizeShipEnergyToCargo(s, true),
+            heart: 0,
+            moving: false,
+            status: 'docked'
+          }));
+          return {
+            ...prev,
+            portDestroyed: true,
+            ships: destroyedShips
+          };
+        });
+      }
+
+      const curDocSign = getValidHarborSign(inspectedPlayerRef.current?.harborSign);
+      if (bestEventSign && curDocSign) {
+        const docMs = new Date(curDocSign.createdAt).getTime() || 0;
+        const evMs = new Date(bestEventSign.createdAt).getTime() || 0;
+        setVisitedHarborSign(docMs > evMs + 1000 ? curDocSign : bestEventSign);
+      } else {
+        setVisitedHarborSign(bestEventSign || curDocSign || null);
+      }
+    };
+
+    const cacheKey = `visited_sign_${targetDocId}`;
+    const cachedEvents = getCachedData<any[]>(cacheKey, 60 * 1000);
+    if (cachedEvents) {
+      trackCacheHit(cachedEvents.length || 1);
+      applySignDocs(cachedEvents);
+      return;
+    }
+
+    if (localMockMode || isLocalMockMode() || isQuotaExceeded()) {
+      const staleEvents = getStaleCachedData<any[]>(cacheKey);
+      if (staleEvents) {
+        trackCacheHit(staleEvents.length || 1);
+        applySignDocs(staleEvents);
+      }
+      return;
+    }
+
+    let cancelled = false;
     const qVisitedSigns = query(
       collection(db, 'harborEvents'),
-      where('defenderId', '==', targetDocId)
+      where('defenderId', '==', targetDocId),
+      limit(15)
     );
 
-    const unsubVisitedSigns = onSnapshot(
-      qVisitedSigns,
-      (snapshot) => {
-        const nowMs = Date.now();
-        let bestEventSign = null as HarborSignData | null;
-        let bestCreatedMs = 0;
-        let lastAdKey: string | undefined;
-        let lastAdTitle: string | undefined;
-
-        let hasActiveBombingDestruction = false;
-        for (const docSnap of snapshot.docs) {
-          const ev = docSnap.data();
-          const createdIso = typeof ev.createdAt === 'string' && ev.createdAt ? ev.createdAt : '';
-          const createdMs = createdIso ? new Date(createdIso).getTime() : 0;
-          if (createdMs > 0 && nowMs - createdMs < 60 * 60 * 1000) {
-            if (ev?.type === 'ATOMIC_BOMB' || ev?.type === 'AD_BOMB' || ev?.payload?.allDestroyed) {
-              hasActiveBombingDestruction = true;
-            }
-          }
-
-          if (ev?.type !== 'AD_BOMB' && ev?.type !== 'DETONATION_MESSAGE') continue;
-          if (!Number.isFinite(createdMs) || createdMs <= 0) continue;
-
-          const expiresIso =
-            typeof ev.payload?.expiresAt === 'string' && ev.payload.expiresAt
-              ? ev.payload.expiresAt
-              : new Date(createdMs + 60 * 60 * 1000).toISOString();
-          const expiresMs = new Date(expiresIso).getTime();
-          if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) continue;
-
-          let msg = '';
-          if (ev.type === 'DETONATION_MESSAGE') {
-            msg = typeof ev.payload?.message === 'string' ? ev.payload.message.trim() : '';
-          } else {
-            msg =
-              (typeof ev.payload?.customMessage === 'string' && ev.payload.customMessage.trim()) ||
-              (ev.payload?.allDestroyed ? 'تم تدمير سفينك' : (ev.payload?.adTitle || 'تم تدمير سفينك'));
-          }
-          if (!msg) continue;
-
-          const rankBoost = ev.type === 'DETONATION_MESSAGE' ? 500 : 0;
-          if (!bestEventSign || createdMs + rankBoost >= bestCreatedMs) {
-            bestCreatedMs = createdMs + rankBoost;
-            if (typeof ev.payload?.adKey === 'string' && ev.payload.adKey) {
-              lastAdKey = ev.payload.adKey;
-            }
-            if (typeof ev.payload?.adTitle === 'string' && ev.payload.adTitle) {
-              lastAdTitle = ev.payload.adTitle;
-            }
-            bestEventSign = {
-              message: msg,
-              adKey: lastAdKey,
-              adTitle: lastAdTitle,
-              attackerId: ev.attackerId || '',
-              attackerName: ev.attackerName || '',
-              createdAt: createdIso,
-              expiresAt: expiresIso,
-            };
-          }
-        }
-
-        if (hasActiveBombingDestruction) {
-          setInspectedPlayer((prev: any) => {
-            if (!prev) return prev;
-            if (prev.portDestroyed && Array.isArray(prev.ships) && prev.ships.length > 0 && prev.ships.every((s: any) => typeof s.heart === 'number' && s.heart <= 0)) {
-              return prev;
-            }
-            const currentShips = (prev.ships && Array.isArray(prev.ships) && prev.ships.length > 0)
-              ? prev.ships
-              : getInspectedPlayerShips(prev);
-            const destroyedShips = currentShips.map((s: any) => ({
-              ...normalizeShipEnergyToCargo(s, true),
-              heart: 0,
-              moving: false,
-              status: 'docked'
-            }));
-            return {
-              ...prev,
-              portDestroyed: true,
-              ships: destroyedShips
-            };
-          });
-        }
-
-        const curDocSign = getValidHarborSign(inspectedPlayerRef.current?.harborSign);
-        if (bestEventSign && curDocSign) {
-          const docMs = new Date(curDocSign.createdAt).getTime() || 0;
-          const evMs = new Date(bestEventSign.createdAt).getTime() || 0;
-          setVisitedHarborSign(docMs > evMs + 1000 ? curDocSign : bestEventSign);
+    getDocs(qVisitedSigns)
+      .then((snapshot) => {
+        if (cancelled) return;
+        trackFirestoreRead(snapshot.size || 1);
+        const rawEvents = snapshot.docs.map((d) => d.data());
+        setCachedData(cacheKey, rawEvents);
+        applySignDocs(rawEvents);
+      })
+      .catch((err) => {
+        if (isQuotaError(err)) {
+          setQuotaExceeded(true);
         } else {
-          setVisitedHarborSign(bestEventSign || curDocSign || null);
+          console.warn('Visited harbor sign fetch warning:', err?.message || err);
         }
-      },
-      (err) => {
-        console.warn('Visited harbor sign listener warning:', err?.message || err);
-      }
-    );
+      });
 
-    return () => unsubVisitedSigns();
-  }, [inspectedPlayerShipVisit, inspectedPlayer?.id, inspectedPlayer?.userId, getValidHarborSign]);
+    return () => {
+      cancelled = true;
+    };
+  }, [inspectedPlayerShipVisit, inspectedPlayer?.id, inspectedPlayer?.userId, getValidHarborSign, localMockMode]);
 
   // --- Replay queued incoming attack visuals as soon as defender returns to their own Harbor ---
   useEffect(() => {
@@ -6150,39 +6621,55 @@ export default function App() {
     }
   }, [activeTab, inspectedPlayerShipVisit, inspectedPlayer, loadingFirebase, isPageHidden, drainPendingAttackVisuals]);
 
-  // --- Live Firestore Friend Requests Subscription ---
+  // --- Cached One-Time Friend Requests Loader (Replaces 2 continuous onSnapshot listeners) ---
   const friendsRef = useRef<string[]>(friends);
   friendsRef.current = friends;
 
-  useEffect(() => {
-    if (!isLoggedIn || !currentUser) return;
+  const loadFriendRequestsOnce = useCallback(async (force = false) => {
+    if (!isLoggedIn || !currentUser || localMockMode || isLocalMockMode()) return;
 
-    // 1. Listen to incoming pending requests
-    const qIncoming = query(
-      collection(db, 'friendRequests'),
-      where('receiverId', '==', currentUser.uid),
-      where('status', '==', 'PENDING')
-    );
+    const cacheKey = `friend_reqs_${currentUser.uid}`;
+    if (!force) {
+      const cached = getCachedData<any[]>(cacheKey, 2 * 60 * 1000);
+      if (cached) {
+        trackCacheHit(cached.length || 1);
+        setFriendRequests(cached);
+        return;
+      }
+    }
 
-    const unsubIncoming = onSnapshot(qIncoming, (snap) => {
+    if (isQuotaExceeded()) {
+      const stale = getStaleCachedData<any[]>(cacheKey);
+      if (stale) {
+        trackCacheHit(stale.length || 1);
+        setFriendRequests(stale);
+      }
+      return;
+    }
+
+    try {
+      const qIncoming = query(
+        collection(db, 'friendRequests'),
+        where('receiverId', '==', currentUser.uid),
+        where('status', '==', 'PENDING'),
+        limit(20)
+      );
+      const qAccepted = query(
+        collection(db, 'friendRequests'),
+        where('senderId', '==', currentUser.uid),
+        where('status', '==', 'ACCEPTED'),
+        limit(20)
+      );
+
+      const [inSnap, accSnap] = await Promise.all([getDocs(qIncoming), getDocs(qAccepted)]);
+      trackFirestoreRead((inSnap.size || 0) + (accSnap.size || 0) || 1);
+
       const list: any[] = [];
-      snap.forEach(d => {
-        list.push({ id: d.id, ...d.data() });
-      });
+      inSnap.forEach((d) => list.push({ id: d.id, ...d.data() }));
+      setCachedData(cacheKey, list);
       setFriendRequests(list);
-    }, (err) => {
-      handleFirestoreError(err, OperationType.GET, 'friendRequests');
-    });
 
-    // 2. Listen to outgoing requests accepted by target players
-    const qAccepted = query(
-      collection(db, 'friendRequests'),
-      where('senderId', '==', currentUser.uid),
-      where('status', '==', 'ACCEPTED')
-    );
-
-    const unsubAccepted = onSnapshot(qAccepted, async (snap) => {
-      for (const d of snap.docs) {
+      for (const d of accSnap.docs) {
         const data = d.data();
         const newFriendId = data.receiverId;
         if (newFriendId && !friendsRef.current.includes(newFriendId)) {
@@ -6193,164 +6680,202 @@ export default function App() {
             await runSerializedUserDocOp(currentUser.uid, () =>
               updateDoc(doc(db, 'users', currentUser.uid), { friends: updated })
             );
-          } catch (e) {
-            console.warn("Could not update accepted friends locally:", e);
+            trackFirestoreWrite(1);
+          } catch (e: any) {
+            if (isQuotaError(e)) setQuotaExceeded(true);
+            else console.warn("Could not update accepted friends locally:", e);
           }
         }
-        // Remove processed accepted request
-        deleteDoc(doc(db, 'friendRequests', d.id)).catch(() => {});
+        deleteDoc(doc(db, 'friendRequests', d.id)).then(() => trackFirestoreWrite(1)).catch(() => {});
       }
-    }, (err) => {
-      console.warn("Could not subscribe to accepted friend requests:", err.message || err);
-    });
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else {
+        handleFirestoreError(err, OperationType.GET, 'friendRequests');
+      }
+    }
+  }, [isLoggedIn, currentUser, localMockMode]);
 
-    return () => {
-      unsubIncoming();
-      unsubAccepted();
-    };
-  }, [isLoggedIn, currentUser]);
-
-  // --- Live Firestore Tribe Join Requests Subscription (for Tribe Leaders & Applicants) ---
+  const lastFriendReqsLoginUidRef = useRef<string | null>(null);
   useEffect(() => {
+    if (!isLoggedIn || !currentUser || localMockMode || isLocalMockMode()) {
+      lastFriendReqsLoginUidRef.current = null;
+      return;
+    }
+    const isFirstForUid = lastFriendReqsLoginUidRef.current !== currentUser.uid;
+    if (isFirstForUid || activeTab === 'friends' || activeTab === 'leaderboard') {
+      lastFriendReqsLoginUidRef.current = currentUser.uid;
+      loadFriendRequestsOnce(false);
+    }
+  }, [isLoggedIn, currentUser, activeTab, localMockMode, loadFriendRequestsOnce]);
+
+  // --- Cached Scoped Tribe Join Requests & Invites Loader (Replaces 2 global collection-wide onSnapshot listeners) ---
+  const loadTribeSocialEventsOnce = useCallback(async (force = false) => {
     if (!isLoggedIn || !currentUser) {
       setIncomingTribeJoinRequests([]);
       setOutgoingTribeJoinRequests([]);
-      return;
-    }
-    if (userDocReadyUid !== currentUser.uid) return;
-
-    const aliasSet = new Set(myAliasUids);
-    const cleanMyEmail = (currentUser.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
-
-    const qTribeJoinReqs = query(
-      collection(db, 'harborEvents'),
-      where('type', '==', 'TRIBE_JOIN_REQUEST'),
-      where('status', '==', 'PENDING')
-    );
-
-    const unsubscribe = onSnapshot(qTribeJoinReqs, (snap) => {
-      const incomingList: TribeJoinRequest[] = [];
-      const outgoingList: TribeJoinRequest[] = [];
-
-      snap.forEach((d) => {
-        const ev = d.data();
-        const payload = ev.payload || {};
-        const targetEmail = (payload.targetEmail || '').toLowerCase().trim();
-        const isForMeAsLeader =
-          ev.defenderId === currentUser.uid ||
-          aliasSet.has(ev.defenderId) ||
-          Boolean(cleanMyEmail && targetEmail && targetEmail === cleanMyEmail);
-
-        const reqObj: TribeJoinRequest = {
-          id: d.id,
-          tribeId: payload.tribeId || '',
-          tribeName: payload.tribeName || 'قبيلة',
-          tribeEmblem: payload.tribeEmblem || '🛡️',
-          leaderId: ev.defenderId || payload.leaderId || '',
-          leaderName: payload.leaderName || '',
-          applicantId: ev.attackerId || payload.applicantId || '',
-          applicantName: resolveRealUsername(ev.attackerName, payload.applicantName) || '',
-          applicantAvatar: ev.attackerAvatar || payload.applicantAvatar || '⚓',
-          applicantLevel: typeof payload.applicantLevel === 'number' ? payload.applicantLevel : 1,
-          applicantPower: typeof payload.applicantPower === 'number' ? payload.applicantPower : 0,
-          status: 'PENDING',
-          createdAt: ev.createdAt || new Date().toISOString(),
-        };
-
-        if (isForMeAsLeader && reqObj.applicantId !== currentUser.uid) {
-          incomingList.push(reqObj);
-        }
-
-        if (ev.attackerId === currentUser.uid) {
-          outgoingList.push(reqObj);
-        }
-      });
-
-      incomingList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      outgoingList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      setIncomingTribeJoinRequests(incomingList);
-      setOutgoingTribeJoinRequests(outgoingList);
-    }, (err) => {
-      console.warn('Tribe join requests listener warning:', err?.message || err);
-    });
-
-    return () => unsubscribe();
-  }, [isLoggedIn, currentUser, userDocReadyUid, myAliasKey]);
-
-  // --- Live Firestore Tribe Invitations Subscription (for Invited Players) ---
-  useEffect(() => {
-    if (!isLoggedIn || !currentUser) {
       setIncomingTribeInvitations([]);
       return;
     }
     if (userDocReadyUid !== currentUser.uid) return;
+    if (localMockMode || isLocalMockMode()) return;
 
-    const aliasSet = new Set(myAliasUids);
-    const cleanMyEmail = (currentUser.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
+    const cacheKey = `tribe_social_${currentUser.uid}`;
+    const processDocs = (docsData: Array<{ id: string; data: any }>) => {
+      const aliasSet = new Set(myAliasUids);
+      const cleanMyEmail = (currentUser.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
+      const incomingList: TribeJoinRequest[] = [];
+      const outgoingList: TribeJoinRequest[] = [];
+      const inviteList: TribeInvitation[] = [];
 
-    const qTribeInvites = query(
-      collection(db, 'harborEvents'),
-      where('type', '==', 'TRIBE_INVITE'),
-      where('status', '==', 'PENDING')
-    );
-
-    const unsubscribe = onSnapshot(qTribeInvites, (snap) => {
-      const list: TribeInvitation[] = [];
-      snap.forEach((d) => {
-        const ev = d.data();
+      for (const { id, data: ev } of docsData) {
+        if (ev.status && ev.status !== 'PENDING') continue;
         const payload = ev.payload || {};
         const targetEmail = (payload.targetEmail || '').toLowerCase().trim();
-        const isForMe =
-          ev.defenderId === currentUser.uid ||
-          aliasSet.has(ev.defenderId) ||
-          Boolean(cleanMyEmail && targetEmail && targetEmail === cleanMyEmail);
 
-        if (!isForMe || ev.attackerId === currentUser.uid) return;
+        if (ev.type === 'TRIBE_JOIN_REQUEST') {
+          const isForMeAsLeader =
+            ev.defenderId === currentUser.uid ||
+            aliasSet.has(ev.defenderId) ||
+            Boolean(cleanMyEmail && targetEmail && targetEmail === cleanMyEmail);
 
-        const invObj: TribeInvitation = {
-          id: d.id,
-          tribeId: payload.tribeId || '',
-          tribeName: payload.tribeName || 'قبيلة',
-          tribeEmblem: payload.tribeEmblem || '🛡️',
-          tribeLevel: typeof payload.tribeLevel === 'number' ? payload.tribeLevel : 1,
-          leaderId: payload.leaderId || '',
-          leaderName: payload.leaderName || '',
-          inviterId: ev.attackerId || payload.inviterId || '',
-          inviterName: resolveRealUsername(ev.attackerName, payload.inviterName) || '',
-          inviterAvatar: ev.attackerAvatar || payload.inviterAvatar || '⚓',
-          recipientId: ev.defenderId || currentUser.uid,
-          recipientName: payload.recipientName || '',
-          status: 'PENDING',
-          createdAt: ev.createdAt || new Date().toISOString(),
-        };
+          const reqObj: TribeJoinRequest = {
+            id,
+            tribeId: payload.tribeId || '',
+            tribeName: payload.tribeName || 'قبيلة',
+            tribeEmblem: payload.tribeEmblem || '🛡️',
+            leaderId: ev.defenderId || payload.leaderId || '',
+            leaderName: payload.leaderName || '',
+            applicantId: ev.attackerId || payload.applicantId || '',
+            applicantName: resolveRealUsername(ev.attackerName, payload.applicantName) || '',
+            applicantAvatar: ev.attackerAvatar || payload.applicantAvatar || '⚓',
+            applicantLevel: typeof payload.applicantLevel === 'number' ? payload.applicantLevel : 1,
+            applicantPower: typeof payload.applicantPower === 'number' ? payload.applicantPower : 0,
+            status: 'PENDING',
+            createdAt: ev.createdAt || new Date().toISOString(),
+          };
 
-        list.push(invObj);
+          if (isForMeAsLeader && reqObj.applicantId !== currentUser.uid) {
+            incomingList.push(reqObj);
+          }
+          if (ev.attackerId === currentUser.uid) {
+            outgoingList.push(reqObj);
+          }
+        } else if (ev.type === 'TRIBE_INVITE') {
+          const isForMe =
+            ev.defenderId === currentUser.uid ||
+            aliasSet.has(ev.defenderId) ||
+            Boolean(cleanMyEmail && targetEmail && targetEmail === cleanMyEmail);
 
-        if (!notifiedTribeInviteIdsRef.current.has(d.id)) {
-          notifiedTribeInviteIdsRef.current.add(d.id);
-          queueNotification({
-            id: 'ti_notif_' + d.id,
-            type: 'TRIBE_INVITE',
-            title: '📩 دعوة للانضمام إلى قبيلة!',
-            message: `دعاك القبطان @${invObj.inviterName} للانضمام إلى قبيلة [${invObj.tribeName}]`,
-            icon: invObj.tribeEmblem || '📩',
-            authorId: invObj.inviterId,
-            authorName: invObj.inviterName,
-            tribeInviteId: invObj.id,
-            createdAt: invObj.createdAt || new Date().toISOString(),
-          });
-          showToast(`📩 وصلك إشعار دعوة للانضمام إلى قبيلة [${invObj.tribeName}] من @${invObj.inviterName}!`, 'info');
+          if (!isForMe || ev.attackerId === currentUser.uid) continue;
+
+          const invObj: TribeInvitation = {
+            id,
+            tribeId: payload.tribeId || '',
+            tribeName: payload.tribeName || 'قبيلة',
+            tribeEmblem: payload.tribeEmblem || '🛡️',
+            tribeLevel: typeof payload.tribeLevel === 'number' ? payload.tribeLevel : 1,
+            leaderId: payload.leaderId || '',
+            leaderName: payload.leaderName || '',
+            inviterId: ev.attackerId || payload.inviterId || '',
+            inviterName: resolveRealUsername(ev.attackerName, payload.inviterName) || '',
+            inviterAvatar: ev.attackerAvatar || payload.inviterAvatar || '⚓',
+            recipientId: ev.defenderId || currentUser.uid,
+            recipientName: payload.recipientName || '',
+            status: 'PENDING',
+            createdAt: ev.createdAt || new Date().toISOString(),
+          };
+
+          inviteList.push(invObj);
+
+          if (!notifiedTribeInviteIdsRef.current.has(id)) {
+            notifiedTribeInviteIdsRef.current.add(id);
+            queueNotification({
+              id: 'ti_notif_' + id,
+              type: 'TRIBE_INVITE',
+              title: '📩 دعوة للانضمام إلى قبيلة!',
+              message: `دعاك القبطان @${invObj.inviterName} للانضمام إلى قبيلة [${invObj.tribeName}]`,
+              icon: invObj.tribeEmblem || '📩',
+              authorId: invObj.inviterId,
+              authorName: invObj.inviterName,
+              tribeInviteId: invObj.id,
+              createdAt: invObj.createdAt || new Date().toISOString(),
+            });
+            showToast(`📩 وصلك إشعار دعوة للانضمام إلى قبيلة [${invObj.tribeName}] من @${invObj.inviterName}!`, 'info');
+          }
         }
-      });
+      }
 
-      list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-      setIncomingTribeInvitations(list);
-    }, (err) => {
-      console.warn('Tribe invitations listener warning:', err?.message || err);
-    });
+      incomingList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      outgoingList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      inviteList.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      setIncomingTribeJoinRequests(incomingList);
+      setOutgoingTribeJoinRequests(outgoingList);
+      setIncomingTribeInvitations(inviteList);
+    };
 
-    return () => unsubscribe();
-  }, [isLoggedIn, currentUser, userDocReadyUid, myAliasKey]);
+    if (!force) {
+      const cached = getCachedData<Array<{ id: string; data: any }>>(cacheKey, 60 * 1000);
+      if (cached) {
+        trackCacheHit(cached.length || 1);
+        processDocs(cached);
+        return;
+      }
+    }
+
+    if (isQuotaExceeded()) {
+      const stale = getStaleCachedData<Array<{ id: string; data: any }>>(cacheKey);
+      if (stale) {
+        trackCacheHit(stale.length || 1);
+        processDocs(stale);
+      }
+      return;
+    }
+
+    try {
+      const qAsDefender = query(
+        collection(db, 'harborEvents'),
+        where('defenderId', '==', currentUser.uid),
+        limit(20)
+      );
+      const qAsAttacker = query(
+        collection(db, 'harborEvents'),
+        where('attackerId', '==', currentUser.uid),
+        limit(20)
+      );
+
+      const [defSnap, attSnap] = await Promise.all([getDocs(qAsDefender), getDocs(qAsAttacker)]);
+      trackFirestoreRead((defSnap.size || 0) + (attSnap.size || 0) || 1);
+
+      const dedupMap = new Map<string, any>();
+      defSnap.forEach((d) => dedupMap.set(d.id, d.data()));
+      attSnap.forEach((d) => dedupMap.set(d.id, d.data()));
+
+      const docsData = Array.from(dedupMap.entries()).map(([id, data]) => ({ id, data }));
+      setCachedData(cacheKey, docsData);
+      processDocs(docsData);
+    } catch (err: any) {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+      } else {
+        console.warn('Tribe social events fetch warning:', err?.message || err);
+      }
+    }
+  }, [isLoggedIn, currentUser, userDocReadyUid, myAliasKey, localMockMode, queueNotification, showToast]);
+
+  const lastTribeSocialLoginUidRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isLoggedIn || !currentUser || userDocReadyUid !== currentUser.uid || localMockMode || isLocalMockMode()) {
+      if (!isLoggedIn || !currentUser) lastTribeSocialLoginUidRef.current = null;
+      return;
+    }
+    const isFirstForUid = lastTribeSocialLoginUidRef.current !== currentUser.uid;
+    if (isFirstForUid || activeTab === 'tribes' || activeTab === 'leaderboard') {
+      lastTribeSocialLoginUidRef.current = currentUser.uid;
+      loadTribeSocialEventsOnce(false);
+    }
+  }, [isLoggedIn, currentUser, userDocReadyUid, activeTab, localMockMode, loadTribeSocialEventsOnce]);
 
   // --- Synchronize Inspected Player State in Real-Time ---
   useEffect(() => {
@@ -6404,11 +6929,21 @@ export default function App() {
       return { ok: false, error: 'يرجى اختيار اسم حقيقي خاص بك وعدم استخدام الأسماء الافتراضية.' };
     }
     const currentAuthUser = auth.currentUser;
+    if (localMockMode || isLocalMockMode() || isQuotaExceeded()) {
+      setUsername(cleanName);
+      try {
+        localStorage.setItem('pirate_username', cleanName);
+        localStorage.setItem('google_auth_name', cleanName);
+      } catch {}
+      showToast(`✅ تم تحديث الاسم محلياً إلى @${cleanName}.`, 'success');
+      return { ok: true };
+    }
     if (!currentAuthUser) {
       return { ok: false, error: 'يجب تسجيل الدخول أولاً لتعديل الاسم.' };
     }
     try {
-      const dupSnap = await getDocs(query(collection(db, 'users'), where('username', '==', cleanName)));
+      const dupSnap = await getDocs(query(collection(db, 'users'), where('username', '==', cleanName), limit(3)));
+      trackFirestoreRead(dupSnap.size || 1);
       const myAllowedIds = new Set([currentAuthUser.uid, ...myAliasUids]);
       const takenByOther = dupSnap.docs.some((d) => {
         const dData = d.data();
@@ -6432,11 +6967,12 @@ export default function App() {
         displayName: cleanName,
         updatedAt: nowIso,
       }, { merge: true });
+      trackFirestoreWrite(1);
 
       if (tribeId) {
         const activeT = tribes.find((t) => t.id === tribeId);
         if (activeT && (activeT.leaderId === currentAuthUser.uid || myAllowedIds.has(activeT.leaderId))) {
-          updateDoc(doc(db, 'tribes', tribeId), { leaderName: cleanName, lastUpdated: nowIso }).catch(() => {});
+          updateDoc(doc(db, 'tribes', tribeId), { leaderName: cleanName, lastUpdated: nowIso }).then(() => trackFirestoreWrite(1)).catch(() => {});
           setTribes((prev) => prev.map((t) => (t.id === tribeId ? { ...t, leaderName: cleanName } : t)));
         }
       }
@@ -6444,6 +6980,10 @@ export default function App() {
       showToast(`✅ تم تحديث اسم حسابك إلى @${cleanName} بنجاح!`, 'success');
       return { ok: true };
     } catch (err: any) {
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+        return { ok: false, error: DEFAULT_QUOTA_EXCEEDED_MSG };
+      }
       return { ok: false, error: err?.message || 'تعذر حفظ الاسم الجديد حالياً.' };
     }
   };
@@ -6474,8 +7014,14 @@ export default function App() {
     const token = localStorage.getItem('google_auth_token') || '';
     const cleanEmail = (user?.email || localStorage.getItem('google_auth_email') || '').toLowerCase().trim();
 
+    const wasMockMode = localMockMode || isLocalMockMode();
+    if (wasMockMode) {
+      setLocalMockMode(false);
+      setLocalMockModeState(false);
+    }
+
     // 1. Ensure latest player progress & achievements are securely preserved in Firestore database
-    if (user) {
+    if (user && !wasMockMode && !isQuotaExceeded()) {
       try {
         const userDocRef = doc(db, 'users', user.uid);
         const currentData = {
@@ -6486,8 +7032,10 @@ export default function App() {
           updatedAt: new Date().toISOString()
         };
         await setDoc(userDocRef, currentData, { merge: true });
-      } catch (saveErr) {
-        console.warn("Error saving snapshot before logout:", saveErr);
+        trackFirestoreWrite(1);
+      } catch (saveErr: any) {
+        if (isQuotaError(saveErr)) setQuotaExceeded(true);
+        else console.warn("Error saving snapshot before logout:", saveErr);
       }
     }
 
@@ -6611,21 +7159,26 @@ export default function App() {
         }
       }
 
-      // 4. Remove user from all other players' friends and friendRequests, and delete any residual documents
-      try {
-        const allUsersSnap = await getDocs(collection(db, 'users'));
-        for (const d of allUsersSnap.docs) {
-          const data = d.data();
-          const dEmail = (data.email || '').toLowerCase().trim();
-          const docUserId = data.userId || d.id;
+      // 4. Delete any residual documents belonging to this same player email (scoped query instead of full scan)
+      if (cleanEmail && !localMockMode && !isLocalMockMode() && !isQuotaExceeded()) {
+        try {
+          const residualSnap = await getDocs(
+            query(collection(db, 'users'), where('email', '==', cleanEmail), limit(10))
+          );
+          trackFirestoreRead(residualSnap.size || 1);
+          for (const d of residualSnap.docs) {
+            const data = d.data();
+            const dEmail = (data.email || '').toLowerCase().trim();
+            const docUserId = data.userId || d.id;
 
-          // Delete residual user document if it belongs to this player
-          if (docUserId === uid || d.id === uid || (cleanEmail && dEmail && dEmail === cleanEmail)) {
-            await deleteDoc(doc(db, 'users', d.id)).catch(() => {});
+            if (docUserId === uid || d.id === uid || (cleanEmail && dEmail && dEmail === cleanEmail)) {
+              await deleteDoc(doc(db, 'users', d.id)).then(() => trackFirestoreWrite(1)).catch(() => {});
+            }
           }
+        } catch (scanErr: any) {
+          if (isQuotaError(scanErr)) setQuotaExceeded(true);
+          else console.error("Error cleaning up residual user documents:", scanErr);
         }
-      } catch (scanErr) {
-        console.error("Error scanning and cleaning up friends/residual documents:", scanErr);
       }
 
       // 5. Update leaderboard UI and friends lists immediately
@@ -9117,13 +9670,13 @@ export default function App() {
     const msgText = chatInput.trim();
     if (!msgText) return;
 
-    const currentUser = auth.currentUser;
-    if (!currentUser) {
+    const isMock = localMockMode || isLocalMockMode();
+    const activeUid = auth.currentUser?.uid || (isMock ? (currentUser?.uid || 'local_guest_captain') : '');
+    if (!activeUid) {
       showToast('يجب تسجيل الدخول لإرسال رسائل في الدردشة العالمية', 'error');
       return;
     }
 
-    const currentUid = currentUser.uid;
     const now = new Date();
     const timeStr = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
 
@@ -9133,31 +9686,44 @@ export default function App() {
     const optimisticMsg: ChatMessage = {
       id: tempId,
       sender: myDisplayName,
-      senderId: currentUid,
+      senderId: activeUid,
       avatar: avatar || '⚓',
       text: msgText,
       time: timeStr,
-      userId: currentUid,
+      userId: activeUid,
       createdAt: now.toISOString(),
       isMe: true
     };
     setChatMessages(prev => [...prev, optimisticMsg]);
     setChatInput('');
 
+    if (isMock || isQuotaExceeded()) {
+      if (isQuotaExceeded() && !isMock) {
+        showToast('⚠️ حصة Firebase ممتلئة حالياً — الرسالة ظاهرة محلياً فقط.', 'info');
+      }
+      return;
+    }
+
     // 2. Persist to Firestore for all players
     try {
       await addDoc(collection(db, 'chats'), {
         sender: myDisplayName,
-        senderId: currentUid,
+        senderId: activeUid,
         avatar: avatar || '⚓',
         text: msgText,
         time: timeStr,
-        userId: currentUid,
+        userId: activeUid,
         createdAt: now.toISOString()
       });
+      trackFirestoreWrite(1);
     } catch (err: any) {
-      console.error("Error sending message to Firestore:", err);
-      showToast('⚠️ تعذر إرسال الرسالة إلى السيرفر: ' + (err.message || 'مشكلة في الاتصال'), 'error');
+      if (isQuotaError(err)) {
+        setQuotaExceeded(true);
+        showToast('⚠️ تم الوصول للحد اليومي لـ Firebase؛ تم حفظ الرسالة محلياً فقط.', 'info');
+      } else {
+        console.error("Error sending message to Firestore:", err);
+        showToast('⚠️ تعذر إرسال الرسالة إلى السيرفر: ' + (err.message || 'مشكلة في الاتصال'), 'error');
+      }
     }
   };
 
@@ -9372,6 +9938,7 @@ export default function App() {
         <LandingScreen
           onStartFree={() => setAuthScreen('register')}
           onLogin={() => setAuthScreen('login')}
+          onEnterLocalMockMode={enterLocalMockMode}
         />
       );
     }
@@ -11345,6 +11912,9 @@ export default function App() {
             showToast={showToast}
             onClose={() => setActiveTab('harbor')}
             handleUpdateGameVersion={handleUpdateGameVersion}
+            localMockMode={localMockMode}
+            onToggleLocalMockMode={toggleLocalMockMode}
+            firestoreStats={firestoreStats}
           />
 
           {/* Interactive Modal Popups / Overlays inside settings */}
@@ -17987,6 +18557,105 @@ export default function App() {
         }}
         onClose={() => setShowProfileAvatarModal(false)}
       />
+
+      {/* ----------------- NON-BLOCKING FIRESTORE QUOTA WARNING BANNER ----------------- */}
+      {quotaWarningMessage && !localMockMode && (
+        <div style={{
+          position: 'fixed',
+          top: '16px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 99998,
+          maxWidth: '94%',
+          width: '500px',
+          background: 'linear-gradient(135deg, #271506, #451a03)',
+          border: '2px solid #f59e0b',
+          borderRadius: '14px',
+          boxShadow: '0 10px 30px rgba(0, 0, 0, 0.75)',
+          padding: '12px 16px',
+          color: '#fef3c7',
+          direction: 'rtl',
+          fontFamily: 'Cairo, sans-serif',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '8px'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 'bold', fontSize: '14px', color: '#fbbf24' }}>
+              <span>⚠️</span>
+              <span>تنبيه حصة قاعدة البيانات (وضع اللعب المحلي جاهز)</span>
+            </div>
+            <button
+              onClick={() => setQuotaWarningMessage(null)}
+              style={{
+                background: 'rgba(255,255,255,0.12)',
+                border: 'none',
+                color: '#fde68a',
+                borderRadius: '50%',
+                width: '26px',
+                height: '26px',
+                cursor: 'pointer',
+                fontWeight: 'bold'
+              }}
+            >
+              ✕
+            </button>
+          </div>
+          <p style={{ margin: 0, fontSize: '12.5px', lineHeight: '1.55', color: '#fef3c7' }}>
+            {quotaWarningMessage}
+          </p>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              onClick={() => {
+                setQuotaWarningMessage(null);
+                enterLocalMockMode();
+              }}
+              style={{
+                background: 'linear-gradient(135deg, #10b981, #059669)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '8px',
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+            >
+              🧪 تفعيل وضع المعاينة المحلي (0 قراءة)
+            </button>
+            <span style={{ fontSize: '11px', color: '#fcd34d' }}>
+              الواجهة تعمل بالكامل بدون تعليق
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* ----------------- LOCAL MOCK MODE PILL ----------------- */}
+      {localMockMode && (
+        <button
+          onClick={() => setActiveTab('settings')}
+          title="إعدادات وضع المعاينة ومراقب Firestore"
+          style={{
+            position: 'fixed',
+            bottom: '12px',
+            left: '12px',
+            zIndex: 99990,
+            background: 'rgba(6, 78, 59, 0.92)',
+            border: '1px solid #34d399',
+            borderRadius: '999px',
+            padding: '5px 12px',
+            color: '#d1fae5',
+            fontSize: '11px',
+            fontFamily: 'Cairo, sans-serif',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.5)',
+            direction: 'rtl'
+          }}
+        >
+          🧪 معاينة محلية (0 قراءة Firestore) | موفَّر بالكاش: {firestoreStats.cacheHits}
+        </button>
+      )}
 
       {/* ----------------- OFFLINE FINANCIAL NOTICE BANNER ----------------- */}
       {offlineNotice && (

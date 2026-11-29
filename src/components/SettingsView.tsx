@@ -13,8 +13,10 @@ import {
   Power, 
   AlertTriangle, 
   X,
-  Compass
+  Compass,
+  Database
 } from 'lucide-react';
+import { FirestoreTelemetryStats } from '../utils/firestoreCache';
 
 interface SettingsViewProps {
   language: string;
@@ -52,6 +54,9 @@ interface SettingsViewProps {
   showToast: (msg: string, type: 'success' | 'error' | 'warning' | 'info') => void;
   onClose: () => void;
   handleUpdateGameVersion?: () => void;
+  localMockMode?: boolean;
+  onToggleLocalMockMode?: () => void;
+  firestoreStats?: FirestoreTelemetryStats;
 }
 
 const SETTINGS_PIRATE_BG = "https://raw.githubusercontent.com/alwjyhnyazsrhan-blip/my-game-assets/refs/heads/main/pirate-background-extracted.jpg%20(1).png";
@@ -73,6 +78,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   handleLogout,
   showToast,
   onClose,
+  localMockMode = false,
+  onToggleLocalMockMode,
+  firestoreStats,
 }) => {
   const [langDropdownOpen, setLangDropdownOpen] = useState(false);
 
@@ -515,6 +523,66 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {/* Right: Chevron > as in image */}
             <ChevronRight size={20} className="text-amber-400 drop-shadow" />
           </button>
+
+          {/* --- ROW 7.5: وضع المعاينة المحلي ومراقب حصة Firebase --- */}
+          {(onToggleLocalMockMode || firestoreStats) && (
+            <div
+              dir="rtl"
+              className="w-full p-3 rounded-xl border border-emerald-500/40 flex flex-col gap-2.5 shadow-[0_4px_12px_rgba(0,0,0,0.65)]"
+              style={{
+                background: 'linear-gradient(180deg, rgba(6, 36, 32, 0.9) 0%, rgba(3, 18, 22, 0.95) 100%)',
+              }}
+            >
+              {onToggleLocalMockMode && (
+                <div
+                  dir="ltr"
+                  onClick={onToggleLocalMockMode}
+                  className="w-full flex items-center justify-between cursor-pointer active:scale-[0.99]"
+                >
+                  <div
+                    className="w-12 h-6 rounded-full relative transition-all duration-200 border border-white/15 shadow-inner"
+                    style={{
+                      backgroundColor: localMockMode ? '#10b981' : '#1e293b',
+                      boxShadow: localMockMode ? '0 0 10px rgba(16,185,129,0.55)' : 'none',
+                    }}
+                  >
+                    <div
+                      className="w-4 h-4 rounded-full bg-white absolute top-1 transition-all duration-200 shadow-md"
+                      style={{ left: localMockMode ? '28px' : '4px' }}
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 text-right" dir="rtl">
+                    <div>
+                      <div className="text-xs sm:text-sm font-bold text-emerald-200">
+                        وضع المعاينة المحلي (بدون Firestore)
+                      </div>
+                      <div className="text-[10px] text-emerald-300/75">
+                        يمنع استهلاك حصة القراءة والكتابة أثناء الاختبار
+                      </div>
+                    </div>
+                    <Database size={20} className="text-emerald-400 shrink-0" />
+                  </div>
+                </div>
+              )}
+
+              {firestoreStats && (
+                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-emerald-500/20 text-center">
+                  <div className="bg-black/35 rounded-lg py-1.5 px-1 border border-white/5">
+                    <div className="text-[10px] text-slate-400">قراءات الجلسة</div>
+                    <div className="text-xs font-black text-sky-300">{firestoreStats.reads}</div>
+                  </div>
+                  <div className="bg-black/35 rounded-lg py-1.5 px-1 border border-white/5">
+                    <div className="text-[10px] text-slate-400">كتابات الجلسة</div>
+                    <div className="text-xs font-black text-amber-300">{firestoreStats.writes}</div>
+                  </div>
+                  <div className="bg-black/35 rounded-lg py-1.5 px-1 border border-white/5">
+                    <div className="text-[10px] text-slate-400">تم توفيرها بالكاش</div>
+                    <div className="text-xs font-black text-emerald-400">{firestoreStats.savedReads}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* --- ROW 8: 'تسجيل الخروج' (زر الطاقة الأحمر يسار، نص بالمنتصف، وسهم > يمين) --- */}
           <button

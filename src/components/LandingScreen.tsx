@@ -4,9 +4,10 @@ import { Volume2, VolumeX, LogIn, ChevronLeft, HelpCircle, Info, Compass, Anchor
 interface LandingScreenProps {
   onStartFree: () => void;
   onLogin: () => void;
+  onEnterLocalMockMode?: () => void;
 }
 
-export default function LandingScreen({ onStartFree, onLogin }: LandingScreenProps) {
+export default function LandingScreen({ onStartFree, onLogin, onEnterLocalMockMode }: LandingScreenProps) {
   // Active hovered hotspot state to display rich, immersive tooltips
   const [hoveredItem, setHoveredItem] = useState<{
     id: string;
@@ -190,17 +191,27 @@ export default function LandingScreen({ onStartFree, onLogin }: LandingScreenPro
           <span className="font-bold text-slate-100">سيرفر الأسطورة 1 (نشط ومستقر) ⚔️</span>
         </div>
         
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 sm:gap-3">
           <button
             onClick={() => setSoundEnabled(!soundEnabled)}
-            className="hover:text-amber-400 transition-colors flex items-center gap-1.5 bg-amber-950/40 px-3 py-1.5 rounded-lg border border-amber-500/10 text-[10px] sm:text-xs font-bold"
+            className="hover:text-amber-400 transition-colors flex items-center gap-1.5 bg-amber-950/40 px-2.5 sm:px-3 py-1.5 rounded-lg border border-amber-500/10 text-[10px] sm:text-xs font-bold"
           >
             {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-amber-400" /> : <VolumeX className="w-3.5 h-3.5 text-slate-500" />}
-            <span className="hidden xs:inline">موسيقى المرفأ</span>
+            <span className="hidden md:inline">موسيقى المرفأ</span>
           </button>
+          {onEnterLocalMockMode && (
+            <button
+              onClick={onEnterLocalMockMode}
+              title="تشغيل وضع المعاينة المحلي بدون استهلاك حصة Firebase"
+              className="bg-emerald-950/80 hover:bg-emerald-900/90 text-emerald-300 border border-emerald-500/40 font-bold px-2.5 sm:px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all text-[10px] sm:text-xs shadow-sm cursor-pointer"
+            >
+              <span>🧪</span>
+              <span>معاينة محلية (0 قراءة)</span>
+            </button>
+          )}
           <button
             onClick={onLogin}
-            className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black px-4 py-1.5 rounded-lg flex items-center gap-1.5 transition-all transform hover:scale-105 shadow-[0_4px_12px_rgba(245,158,11,0.25)] text-xs"
+            className="bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black px-3 sm:px-4 py-1.5 rounded-lg flex items-center gap-1.5 transition-all transform hover:scale-105 shadow-[0_4px_12px_rgba(245,158,11,0.25)] text-[11px] sm:text-xs"
           >
             <LogIn className="w-3.5 h-3.5" />
             <span>بوابة القبطان (تسجيل الدخول)</span>

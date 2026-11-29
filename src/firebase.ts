@@ -63,16 +63,28 @@ try {
 
 export const db: Firestore = dbInstance;
 
-// Validate live connection to Firestore at startup
+import { isQuotaError, setQuotaExceeded, isLocalMockMode, isQuotaExceeded } from './utils/firestoreCache';
+
+// Validate live connection to Firestore at startup (optimized to run once per session and avoid burning quota)
+let hasTestedConnectionInSession = false;
 export async function testConnection() {
+  if (typeof window === 'undefined') return;
+  if (hasTestedConnectionInSession || isLocalMockMode() || isQuotaExceeded()) {
+    return;
+  }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
+  hasTestedConnectionInSession = true;
   try {
     const { getDocFromServer } = await import('firebase/firestore');
     try {
       await getDocFromServer(doc(db, 'test', 'connection'));
-    } catch (firstError) {
+    } catch (firstError: any) {
+      if (isQuotaError(firstError)) {
+        setQuotaExceeded(true);
+        return;
+      }
       if (
         firstError instanceof Error &&
         firstError.message.includes('the client is offline')
@@ -83,9 +95,11 @@ export async function testConnection() {
         throw firstError;
       }
     }
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+  } catch (error: any) {
+    if (isQuotaError(error)) {
+      setQuotaExceeded(true);
+    } else if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.warn('Firebase connection test indicates client is offline.');
     }
   }
 }
@@ -118,6 +132,9 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  if (isQuotaError(error)) {
+    setQuotaExceeded(true);
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {

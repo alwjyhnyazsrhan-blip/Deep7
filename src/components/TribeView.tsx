@@ -1,8 +1,9 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { db } from '../firebase';
-import { collection, addDoc, doc, updateDoc, increment, getDocs, query, where } from 'firebase/firestore';
+import { collection, addDoc, doc, updateDoc, increment, getDocs, query, where, limit } from 'firebase/firestore';
 import { TribeJoinRequest, TribeInvitation } from '../types';
 import { extractEmailUsername, resolveRealUsername } from '../utils/playerIdentity';
+import { getCachedData, setCachedData, isLocalMockMode, isQuotaExceeded, isQuotaError, setQuotaExceeded, trackFirestoreRead, trackFirestoreWrite, trackCacheHit } from '../utils/firestoreCache';
 
 export interface TribeLevelSpec {
   level: number;
@@ -1118,17 +1119,26 @@ export default function TribeView({
       } catch {}
     }
 
-    if (currentUser?.uid) {
-      try {
-        const q = query(collection(db, 'tribes'), where('name', '==', 'ملوك الأعماق'));
-        getDocs(q)
-          .then((snap) => {
-            if (snap.empty) {
-              addDoc(collection(db, 'tribes'), officialTribe).catch(() => {});
-            }
-          })
-          .catch(() => {});
-      } catch {}
+    if (currentUser?.uid && !isLocalMockMode() && !isQuotaExceeded()) {
+      const alreadyKnown = tribes.some((t) => t?.name === 'ملوك الأعماق') || getCachedData<boolean>('official_tribe_exists', 60 * 60 * 1000);
+      if (alreadyKnown) {
+        trackCacheHit(1);
+      } else {
+        try {
+          const q = query(collection(db, 'tribes'), where('name', '==', 'ملوك الأعماق'), limit(1));
+          getDocs(q)
+            .then((snap) => {
+              trackFirestoreRead(snap.size || 1);
+              setCachedData('official_tribe_exists', true);
+              if (snap.empty) {
+                addDoc(collection(db, 'tribes'), officialTribe).then(() => trackFirestoreWrite(1)).catch(() => {});
+              }
+            })
+            .catch((err) => {
+              if (isQuotaError(err)) setQuotaExceeded(true);
+            });
+        } catch {}
+      }
     }
   }, [currentUser?.uid, setTribes]);
 

@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { auth, db } from '../firebase';
 import { createUserWithEmailAndPassword, GoogleAuthProvider, signInWithPopup, updateProfile } from 'firebase/auth';
-import { doc, setDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { doc, setDoc, collection, query, where, getDocs, limit } from 'firebase/firestore';
 import { AlertCircle, Loader2, Eye, EyeOff } from 'lucide-react';
 import { registerNewUserSession } from '../services/sessionManager';
 import { extractEmailUsername, isDisallowedDefaultUsername, resolveRealUsername } from '../utils/playerIdentity';
+import { isLocalMockMode, isQuotaExceeded, isQuotaError, setQuotaExceeded, trackFirestoreRead, trackFirestoreWrite, DEFAULT_QUOTA_EXCEEDED_MSG } from '../utils/firestoreCache';
 
 interface RegisterScreenProps {
   onSuccess: (name: string, email: string) => void;
@@ -93,9 +94,17 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
         return;
       }
 
-      // 1. Check if email is already in use in Firestore
-      const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail));
+      if (isLocalMockMode() || isQuotaExceeded()) {
+        localStorage.removeItem('pirate_login_in_progress');
+        setError(DEFAULT_QUOTA_EXCEEDED_MSG);
+        setLoading(false);
+        return;
+      }
+
+      // 1. Check if email is already in use in Firestore (scoped limit 1)
+      const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
       const emailSnap = await getDocs(emailQ);
+      trackFirestoreRead(emailSnap.size || 1);
       if (!emailSnap.empty) {
         localStorage.removeItem('pirate_login_in_progress');
         setError('❌ هذا البريد الإلكتروني مستخدم بالفعل لحساب آخر. لا يمكن إنشاء أكثر من حساب بنفس البريد الإلكتروني.');
@@ -103,12 +112,11 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
         return;
       }
 
-      // 2. Check if username is already taken in Firestore
-      const usersSnap = await getDocs(collection(db, 'users'));
-      const isUsernameTaken = usersSnap.docs.some(docSnap => {
-        const u = docSnap.data().username;
-        return u && u.trim().toLowerCase() === cleanUsername.toLowerCase();
-      });
+      // 2. Check if username is already taken in Firestore (scoped query instead of scanning all users)
+      const usernameQ = query(collection(db, 'users'), where('username', '==', cleanUsername), limit(1));
+      const usersSnap = await getDocs(usernameQ);
+      trackFirestoreRead(usersSnap.size || 1);
+      const isUsernameTaken = !usersSnap.empty;
       if (isUsernameTaken) {
         localStorage.removeItem('pirate_login_in_progress');
         setError('❌ اسم المستخدم هذا مسجل بالفعل لدى لاعب آخر. يرجى اختيار اسم غير مكرر.');
@@ -281,14 +289,21 @@ export default function RegisterScreen({ onSuccess, onNavigateToLogin, onNavigat
 
         // Check if there is an existing username in Firestore
         try {
-          const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail));
-          const emailSnap = await getDocs(emailQ);
-          if (!emailSnap.empty) {
-            const existingData = emailSnap.docs[0].data();
-            existingFirestoreUsername = existingData.username || '';
+          if (!isLocalMockMode() && !isQuotaExceeded()) {
+            const emailQ = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
+            const emailSnap = await getDocs(emailQ);
+            trackFirestoreRead(emailSnap.size || 1);
+            if (!emailSnap.empty) {
+              const existingData = emailSnap.docs[0].data();
+              existingFirestoreUsername = existingData.username || '';
+            }
           }
-        } catch (dbErr) {
-          console.error("Error checking existing user doc in Google Sign-In:", dbErr);
+        } catch (dbErr: any) {
+          if (isQuotaError(dbErr)) {
+            setQuotaExceeded(true);
+          } else {
+            console.error("Error checking existing user doc in Google Sign-In:", dbErr);
+          }
         }
 
         const name = resolveRealUsername(

@@ -128,6 +128,8 @@ export interface FinancialTransactionParams {
   }) => void;
 }
 
+import { isQuotaError, setQuotaExceeded, isLocalMockMode, isQuotaExceeded } from '../utils/firestoreCache';
+
 export interface FinancialTransactionResult {
   success: boolean;
   newGold?: number;
@@ -143,6 +145,53 @@ export interface FinancialTransactionResult {
 export const executeFinancialTransaction = async (
   params: FinancialTransactionParams
 ): Promise<FinancialTransactionResult> => {
+  // 0. Zero-Quota / Local Mock Mode check or Quota Exceeded fallback
+  if (isLocalMockMode() || isQuotaExceeded()) {
+    if (params.paymentOrderId) {
+      return {
+        success: false,
+        error: '⚠️ وضع التوفير المحلي أو نفاد حصة السحابة نشط حالياً، لا يمكن معالجة الشحن النقدي الحقيقي في وضع المعاينة.'
+      };
+    }
+    const currentGold = parseInt(localStorage.getItem('gold') || '10000', 10);
+    const currentGems = parseInt(localStorage.getItem('gems') || '50', 10);
+    const goldDelta = Math.round(params.goldDelta || 0);
+    const gemsDelta = Math.round(params.gemsDelta || 0);
+
+    if (goldDelta < 0 && currentGold < Math.abs(goldDelta)) {
+      return {
+        success: false,
+        error: `⚠️ الذهب غير كافٍ لإتمام هذه العملية! المتوفر: ${currentGold.toLocaleString()} 🪙`
+      };
+    }
+    if (gemsDelta < 0 && currentGems < Math.abs(gemsDelta)) {
+      return {
+        success: false,
+        error: `⚠️ الجواهر غير كافية لإتمام هذه العملية! المتوفر: ${currentGems.toLocaleString()} 💎`
+      };
+    }
+
+    const calculatedGold = Math.max(0, currentGold + goldDelta);
+    const calculatedGems = Math.max(0, currentGems + gemsDelta);
+    try {
+      localStorage.setItem('gold', String(calculatedGold));
+      localStorage.setItem('gems', String(calculatedGems));
+    } catch {}
+
+    if (params.onLocalApply) {
+      params.onLocalApply({
+        newGold: calculatedGold,
+        newGems: calculatedGems
+      });
+    }
+
+    return {
+      success: true,
+      newGold: calculatedGold,
+      newGems: calculatedGems
+    };
+  }
+
   // 1. Strict internet connectivity pre-check
   if (!isNetworkOnline()) {
     notifyOfflineBlocked(params.reason);
@@ -314,6 +363,22 @@ export const executeFinancialTransaction = async (
         newGems: result.newGems
       };
     } catch (error: any) {
+      if (isQuotaError(error)) {
+        setQuotaExceeded(true);
+        if (params.onLocalApply) {
+          const currentGold = parseInt(localStorage.getItem('gold') || '10000', 10);
+          const currentGems = parseInt(localStorage.getItem('gems') || '50', 10);
+          const calculatedGold = Math.max(0, currentGold + Math.round(params.goldDelta || 0));
+          const calculatedGems = Math.max(0, currentGems + Math.round(params.gemsDelta || 0));
+          try {
+            localStorage.setItem('gold', String(calculatedGold));
+            localStorage.setItem('gems', String(calculatedGems));
+          } catch {}
+          params.onLocalApply({ newGold: calculatedGold, newGems: calculatedGems });
+          return { success: true, newGold: calculatedGold, newGems: calculatedGems };
+        }
+      }
+
       // Check for offline / network errors during execution
       const errMsg = error?.message || String(error);
       const isNetworkErr = 

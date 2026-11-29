@@ -1,5 +1,13 @@
 import { doc, getDoc, setDoc, updateDoc, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase';
+import {
+  isLocalMockMode,
+  isQuotaExceeded,
+  isQuotaError,
+  setQuotaExceeded,
+  trackFirestoreRead,
+  trackFirestoreWrite,
+} from '../utils/firestoreCache';
 
 export interface ActiveSessionInfo {
   sessionId: string;
@@ -21,6 +29,9 @@ const SESSION_STORAGE_KEY = 'pirate_game_active_session_id';
 const DEVICE_STORAGE_KEY = 'pirate_game_device_id';
 const SESSION_DEVICE_KEY = 'pirate_game_device_name';
 const SESSION_STATUS_KEY = 'pirate_game_session_status';
+
+let lastSessionVerifyAt = 0;
+const SESSION_VERIFY_TTL_MS = 3 * 60 * 1000; // Rate-limit remote session checks to once every 3 minutes
 
 /**
  * Generates a cryptographically strong, unique identifier.
@@ -144,8 +155,6 @@ export function clearLocalSessionId(): void {
 
 /**
  * Registers a new session in Firestore when the user logs in from this device.
- * This sets `currentDeviceId` and `currentSessionId` in Firestore with 'ACTIVE' status,
- * rendering any prior devices/sessions obsolete and expired.
  */
 export async function registerNewUserSession(userId: string): Promise<{ sessionId: string; deviceId: string }> {
   const newSessionId = generateSessionId();
@@ -154,6 +163,11 @@ export async function registerNewUserSession(userId: string): Promise<{ sessionI
   const now = new Date().toISOString();
 
   setLocalSessionId(newSessionId);
+  lastSessionVerifyAt = Date.now();
+
+  if (isLocalMockMode() || isQuotaExceeded()) {
+    return { sessionId: newSessionId, deviceId };
+  }
 
   try {
     const userDocRef = doc(db, 'users', userId);
@@ -165,13 +179,10 @@ export async function registerNewUserSession(userId: string): Promise<{ sessionI
       lastLoginAt: now,
       sessionUpdatedAt: now
     }, { merge: true });
-    
-    console.log(`[SESSION] New session registered: ${newSessionId} for user ${userId} on device ${deviceId} (${deviceInfo})`);
+    trackFirestoreWrite(1);
   } catch (error: any) {
-    const isOffline = error?.code === 'unavailable' || 
-                      error?.message?.toLowerCase().includes('offline');
-    if (isOffline) {
-      console.warn('[SESSION] Client is offline; session registration will sync when connection is restored.');
+    if (isQuotaError(error)) {
+      setQuotaExceeded(true);
     } else {
       console.warn('[SESSION] Notice registering session in Firestore:', error?.message || error);
     }
@@ -182,8 +193,6 @@ export async function registerNewUserSession(userId: string): Promise<{ sessionI
 
 /**
  * Recovers an expired session from this device.
- * Freezes the other device's session, assigns currentDeviceId and new sessionId as the sole
- * authorized session in Firestore with status 'ACTIVE'.
  */
 export async function recoverSessionFromDevice(userId: string): Promise<{ sessionId: string; deviceId: string; userDocData?: any }> {
   const newSessionId = generateSessionId();
@@ -192,27 +201,40 @@ export async function recoverSessionFromDevice(userId: string): Promise<{ sessio
   const now = new Date().toISOString();
 
   setLocalSessionId(newSessionId);
+  lastSessionVerifyAt = Date.now();
+
+  if (isLocalMockMode() || isQuotaExceeded()) {
+    return { sessionId: newSessionId, deviceId };
+  }
 
   const userDocRef = doc(db, 'users', userId);
-  await setDoc(userDocRef, {
-    currentSessionId: newSessionId,
-    currentDeviceId: deviceId,
-    sessionStatus: 'ACTIVE',
-    lastLoginDevice: deviceInfo,
-    lastLoginAt: now,
-    sessionUpdatedAt: now
-  }, { merge: true });
+  try {
+    await setDoc(userDocRef, {
+      currentSessionId: newSessionId,
+      currentDeviceId: deviceId,
+      sessionStatus: 'ACTIVE',
+      lastLoginDevice: deviceInfo,
+      lastLoginAt: now,
+      sessionUpdatedAt: now
+    }, { merge: true });
+    trackFirestoreWrite(1);
+  } catch (err: any) {
+    if (isQuotaError(err)) {
+      setQuotaExceeded(true);
+      return { sessionId: newSessionId, deviceId };
+    }
+    throw err;
+  }
 
-  console.log(`[SESSION] Session successfully recovered on device ${deviceId} (${deviceInfo}) for user ${userId}`);
-
-  // Direct fetch of latest database data
   let userDocData: any = null;
   try {
     const snap = await getDoc(userDocRef);
+    trackFirestoreRead(1);
     if (snap.exists()) {
       userDocData = snap.data();
     }
-  } catch (err) {
+  } catch (err: any) {
+    if (isQuotaError(err)) setQuotaExceeded(true);
     console.warn('[SESSION] Error fetching fresh user doc after recovery:', err);
   }
 
@@ -221,9 +243,9 @@ export async function recoverSessionFromDevice(userId: string): Promise<{ sessio
 
 /**
  * Verifies if the current browser/device holds the active session recorded in Firestore.
- * Seamlessly allows reloads/refreshes from the SAME deviceId.
+ * Rate-limited to prevent excessive getDoc reads on focus/interval events.
  */
-export async function verifyActiveSession(userId?: string): Promise<{
+export async function verifyActiveSession(userId?: string, force: boolean = false): Promise<{
   isValid: boolean;
   activeSessionId?: string;
   localSessionId?: string | null;
@@ -231,17 +253,28 @@ export async function verifyActiveSession(userId?: string): Promise<{
   isSameDevice?: boolean;
   error?: string;
 }> {
+  if (isLocalMockMode() || isQuotaExceeded()) {
+    return { isValid: true, isSameDevice: true };
+  }
+
+  const now = Date.now();
+  if (!force && now - lastSessionVerifyAt < SESSION_VERIFY_TTL_MS) {
+    return { isValid: true, isSameDevice: true };
+  }
+
   const targetUid = userId || auth.currentUser?.uid;
   if (!targetUid) {
     return { isValid: true };
   }
 
+  lastSessionVerifyAt = now;
   const localDeviceId = getOrCreateDeviceId();
   const localSessionId = getLocalSessionId();
 
   try {
     const userDocRef = doc(db, 'users', targetUid);
     const snap = await getDoc(userDocRef);
+    trackFirestoreRead(1);
 
     if (!snap.exists()) {
       return { isValid: true };
@@ -291,13 +324,17 @@ export async function verifyActiveSession(userId?: string): Promise<{
       isSameDevice: false
     };
   } catch (error: any) {
-    const isOffline = error?.code === 'unavailable' || 
-                      error?.message?.toLowerCase().includes('offline') ||
-                      (typeof navigator !== 'undefined' && !navigator.onLine);
-    if (isOffline) {
-      console.warn('[SESSION] Client is offline; maintaining current local session state seamlessly.');
+    if (isQuotaError(error)) {
+      setQuotaExceeded(true);
     } else {
-      console.warn('[SESSION] Note while checking session status in Firestore:', error?.message || error);
+      const isOffline = error?.code === 'unavailable' || 
+                        error?.message?.toLowerCase().includes('offline') ||
+                        (typeof navigator !== 'undefined' && !navigator.onLine);
+      if (isOffline) {
+        console.warn('[SESSION] Client is offline; maintaining current local session state seamlessly.');
+      } else {
+        console.warn('[SESSION] Note while checking session status in Firestore:', error?.message || error);
+      }
     }
     return {
       isValid: true,
@@ -316,6 +353,9 @@ export function listenToActiveSession(
   userId: string,
   onTerminated: (info: { newDevice: string; lastLoginAt?: string; browser?: string }) => void
 ): () => void {
+  if (isLocalMockMode() || isQuotaExceeded()) {
+    return () => {};
+  }
   const userDocRef = doc(db, 'users', userId);
 
   const unsubscribe = onSnapshot(
